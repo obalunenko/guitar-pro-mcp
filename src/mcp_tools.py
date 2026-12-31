@@ -1,3 +1,4 @@
+from positions import register_positions
 from rse_engine import register_engine
 from gp8_project import register_project
 from project_io import register_exports
@@ -94,6 +95,7 @@ def setup_mcp_tools(mcp: MCPServer, controller) -> None:
     register_gp8(mcp)
     register_project(mcp)
     register_exports(mcp)
+    register_positions(mcp,controller)
 
     @mcp.tool("add_gp_note")
     def add_gp_note(ctx: Context, track_index: int, measure_index: int, string: int, fret: int,

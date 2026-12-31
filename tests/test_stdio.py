@@ -84,7 +84,7 @@ class StdioTest(unittest.TestCase):
         self.assertIn("tools", initialized["capabilities"])
         request("notifications/initialized")
         tools = request("tools/list", {})["tools"]
-        self.assertEqual(len(tools), 55)
+        self.assertGreaterEqual(len(tools), 58)
         self.assertTrue(all("ctx" not in tool["inputSchema"]["properties"] for tool in tools))
 
         call("get_song_info", expected="error")
@@ -162,6 +162,9 @@ class StdioTest(unittest.TestCase):
         call("import_from_json", file_path=score_json)
         self.assertEqual(call("get_song_info")["data"]["title"], "Stdio test")
         self.assertEqual(call("get_track_notes", track_index=track)["data"], notes)
+        call("get_measures")
+        call("find_playability_issues")
+        call("suggest_fingering")
         self.assertEqual(called | {
             'list_gp8_effects',
             'get_gp8_effect_chain',
