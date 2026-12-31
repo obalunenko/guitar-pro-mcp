@@ -554,3 +554,22 @@ string. Omit `source` for the in-memory legacy session. Pass a native GP8
   track into a 4/4 session at the first tempo with sixteenth-note quantization.
   For MusicXML use track_indices or part_indices to exchange multiple parts.
   Basic bends, natural harmonics, tapping, staccato and fingering are supported.
+
+## Local audio and export
+
+`analyze_audio` estimates the pulse, major/minor key, triad changes and repeated
+four-bar patterns from local WAV/MP3 input. The DSP module in src/audio_analysis.py
+has no MCP or GP dependency. Beat phase may be off by a beat or half/double time.
+Supply bpm, first_beat (seconds) and beats_per_bar to correct the grid. Patterns
+are similarity groups, without verse or chorus labels. Limits are 20 minutes
+and 120 MiB. No recording is uploaded.
+
+`add_gp8_backing` embeds the original file in a new GP8 archive. Pass bpm and
+offset_seconds or one increasing bar_seconds timestamp per written measure.
+Use a linear arrangement without repeats. Review alignment in Guitar Pro.
+The complete uncompressed project must fit the existing 128 MiB limit.
+
+`export_preview` accepts a new PDF, WAV or MP3 path. PDF shows string/fret positions
+spaced by time for one track. WAV/MP3 uses synthesized MIDI preview tones for
+the full score. It omits backing audio, RSE, controllers and pitch bends.
+MP3 encoding uses FFmpeg (system binary or imageio-ffmpeg).

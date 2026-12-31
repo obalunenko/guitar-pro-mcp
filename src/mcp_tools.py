@@ -1,3 +1,4 @@
+from media import register_media
 from formats import register_formats
 from practice import register_practice
 from score_ops import register_score_ops
@@ -108,6 +109,7 @@ def setup_mcp_tools(mcp: MCPServer, controller) -> None:
     register_score_ops(mcp)
     register_practice(mcp,controller)
     register_formats(mcp,controller)
+    register_media(mcp,controller)
 
     @mcp.tool("add_gp_note")
     def add_gp_note(ctx: Context, track_index: int, measure_index: int, string: int, fret: int,
