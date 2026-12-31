@@ -57,3 +57,6 @@ disallow_incomplete_defs = true
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-v --cov=src"
+
+[tool.setuptools.package-data]
+src = ["gp_backend/*.mjs", "gp_backend/*.json"]

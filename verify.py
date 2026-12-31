@@ -53,7 +53,7 @@ async def test(d):
             assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
         off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
         assert off[0]['effects']==info[0]['effects'][:3]
-        assert len(tools)==43
+        assert len(tools)==44
         a,b,c=[str(d/f'{x}.gp') for x in 'abc']
         bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
                {'notes':[{'string':1,'fret':6,'tapping':True}]},
@@ -64,6 +64,26 @@ async def test(d):
                {'duration':2,'notes':[{'string':2,'fret':9,'vibrato':True}]}]]
         await call('create_gp8_score',output_path=a,bars=bars,title='GP8 Native',tempo=96)
         await call('create_gp8_score',output_path=a,bars=bars,fail=True)
+        if os.getenv("TEST_ALPHATAB"):
+            import mido
+            midi = d / "export.mid"
+            await call("export_gp_to_midi",file_path=a,output_path=str(midi))
+            assert any(m.type=="note_on" and m.velocity for m in mido.MidiFile(midi))
+            print("alphaTab MIDI OK")
+        else:
+            await call("export_gp_to_midi",file_path=a,output_path=a,fail=True)
+        audio=d/"audio.gp"
+        import shutil
+        shutil.copyfile(a,audio)
+        with ZipFile(audio,"a") as z:
+            z.writestr("Content/Audio/test.wav",b"fixture")
+        assert "backing audio" in (await call("read_gp8_score",file_path=str(audio)))["audio_features"]
+        safe=str(d/"safe.gp")
+        await call("write_gp8_bars",file_path=str(audio),output_path=safe,bars=bars,fail=True)
+        assert not Path(safe).exists()
+        await call("write_gp8_bars",file_path=str(audio),output_path=safe,bars=bars,allow_lossy=True)
+        with ZipFile(safe) as z:
+            assert z.read("Content/Audio/test.wav")==b"fixture"
         result=await call('read_gp8_score',file_path=a)
         assert result['measures']==2 and len(result['beats'])==8 and result['beats'][5]['notes']==[]
         assert result['beats'][3]['whammy']['middleValue']=='-100.0'
@@ -130,6 +150,6 @@ async def test(d):
             curve=beats[i].effect.tremoloBar if i<22 else es[i].bend
             spec=next(iter(fx[i].values()))
             assert curve.type.name==spec['kind'] and curve.points[-1].value==2*spec['points'][-1]['semitones']
-        print('GP upgrade OK: 43 tools, 2 tracks, 27 effects, GP5/JSON, validation')
+        print('GP upgrade OK: 44 tools, 2 tracks, 27 effects, GP5/JSON, validation')
 with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(asyncio.wait_for(test(Path(tmp)),60))

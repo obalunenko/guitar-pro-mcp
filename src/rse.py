@@ -1,7 +1,8 @@
 """Read GP8 track sounds and write a new GP8 copy. GP5 editing remains independent."""
 from pathlib import Path
 from xml.dom import minidom
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile
+from project_io import write_project
 from typing import Annotated, Literal
 from pydantic import Field
 
@@ -103,16 +104,10 @@ def register_rse(mcp):
             set_text(p,params)
             effect.appendChild(p)
             chain.appendChild(effect)
-        with ZipFile(file_path) as src, dst.open('xb') as out:
-            try:
-                with ZipFile(out,'w',compression=ZIP_DEFLATED) as z:
-                    for name in src.namelist():
-                        z.writestr(name,doc.toxml(encoding='utf-8') if name==SCORE else src.read(name))
-                out.flush()
-                result=inspect(read(dst))
-                if result!=inspect(doc):
-                    raise ValueError('RSE verification failed')
-            except BaseException:
-                dst.unlink(missing_ok=True)
-                raise
+        def verify(path):
+            result = inspect(read(path))
+            if result != inspect(doc):
+                raise ValueError("RSE verification failed")
+            return result
+        result = write_project(file_path, dst, doc, verify)
         return dict(status='success',data=result)

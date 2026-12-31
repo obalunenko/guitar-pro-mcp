@@ -34,13 +34,24 @@ Use absolute paths and a new output filename for each write. Measures, beats, vo
 
 Capo and tied-note pitch edits are unsupported. Edits can leave unused XML entries. The archive limit is 128 MiB uncompressed. For creation, set the server environment variable `GP8_TEMPLATE` to an absolute path to your own blank GP8 file with one six-string electric guitar track, one bar and one tempo automation. Alternatively use `src/template.gp` in a checkout. The template is local and excluded from version control. New scores inherit its sound chain, metadata and embedded assets. Use a dedicated clean template. Reading and editing existing scores require no template.
 
+GP8 and RSE writes validate a temporary archive and publish it using a hard link on the same filesystem. Existing files are never replaced. Use a local filesystem supporting hard links. The reader reports detected backing audio and sync points in `audio_features`. Replacing bars in flagged projects requires `allow_lossy=true`. Check synchronization in Guitar Pro afterwards.
+
+## Optional GP7 and GP8 MIDI export
+
+`export_gp_to_midi(file_path, output_path)` uses alphaTab in a separate Node 20+ process. It reads a .gp file and writes a new .mid file. It leaves the native GP8 writer and the current legacy session untouched. MIDI omits RSE and backing audio. Install and test from the checkout with a real local GP8 template.
+
+```sh
+npm ci --ignore-scripts --prefix src/gp_backend
+GP8_TEMPLATE=/absolute/path/to/blank.gp TEST_ALPHATAB=1 uv run python verify.py
+```
+
 ## Legacy projects
 
-Use `load_guitar_pro` and `save_guitar_pro` with .gp3, .gp4 or .gp5 files. The session keeps one active score. Use `add_gp_notes` for an atomic batch and `set_gp_tuning` for string pitches. JSON uses the gp-score-1 schema. MIDI export is basic and may omit rests, percussion and tempo changes.
+Use `load_guitar_pro` and `save_guitar_pro` with .gp3, .gp4 or .gp5 files. The session keeps one active score. Use `add_gp_notes` for an atomic batch and `set_gp_tuning` for string pitches. JSON uses the gp-score-1 schema. MIDI export includes tempo changes. Check playback and articulations separately.
 
 ## Verification
 
-`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 43 registered tools. Review exported scores in Guitar Pro before relying on playback.
+`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 44 registered tools. Review exported scores in Guitar Pro before relying on playback.
 
 ## Upstream documentation
 

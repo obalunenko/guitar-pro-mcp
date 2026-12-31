@@ -1,7 +1,7 @@
 """Native GP8 archive operations, independent of the legacy GP3-5 session."""
 import os
 from pathlib import Path
-from zipfile import ZipFile, ZIP_DEFLATED
+from project_io import write_project, audio_features
 from fractions import Fraction
 from typing import Literal
 from pydantic import Field
@@ -202,6 +202,7 @@ class Score:
                         whammy=dict(one(b,'Whammy').attributes.items()) if children(b,'Whammy') else None,
                         grace=value(b,'GraceNotes'),dynamic=value(b,'Dynamic'),notes=notes))
         return dict(title=value(one(self.root,'Score'),'Title'),measures=len(self.bars),
+                    audio_features=audio_features(self.path,self.doc),
                     tracks=[value(track,'Name') for track in self.ts],tuning=pitches,beats=result)
 
     def change(self,ti,x):
@@ -253,18 +254,10 @@ class Score:
     def save(self,dst):
         target=Path(dst)
         if target.suffix.lower()!='.gp': raise ValueError('Use .gp')
-        payload=self.doc.toxml(encoding='utf-8')
-        with ZipFile(self.path) as src,target.open('xb') as out:
-            try:
-                with ZipFile(out,'w',compression=ZIP_DEFLATED) as z:
-                    for key in src.namelist():
-                        z.writestr(key,payload if key==SCORE else src.read(key))
-                out.flush()
-                check=Score(target)
-                if len(check.bars)!=len(self.bars): raise ValueError('Verification failed')
-            except BaseException:
-                target.unlink(missing_ok=True)
-                raise
+        def verify(path):
+            if len(Score(path).bars) != len(self.bars):
+                raise ValueError("Verification failed")
+        write_project(self.path, target, self.doc, verify)
         return dict(status='success',path=str(target),measures=len(self.bars))
 
 
@@ -285,10 +278,13 @@ def register_gp8(mcp):
 
     @mcp.tool()
     def write_gp8_bars(file_path:str,output_path:str,bars:list[list[Beat8]],start:int=Field(0,ge=0),
-                       track_index:int=Field(0,ge=0),voice:int=Field(0,ge=0,le=3))->dict:
-        """Replace one entire voice in consecutive existing GP8 measures. Replaces its old beat markings. Use [] for notes of a rest. Write to a new path."""
+                       track_index:int=Field(0,ge=0),voice:int=Field(0,ge=0,le=3),allow_lossy:bool=False)->dict:
+        """Replace one entire voice in consecutive existing GP8 measures. Replaces its old beat markings. Use [] for notes of a rest. Set allow_lossy only after checking audio sync risks. Write to a new path."""
         if not bars: raise ValueError('Supply bars')
         s=Score(file_path)
+        features = audio_features(file_path, s.doc)
+        if features and not allow_lossy:
+            raise ValueError(f"Check {features} before replacing beats. Retry with allow_lossy=true")
         for i,beats in enumerate(bars,start): s.replace(track_index,i,voice,beats)
         return s.save(output_path)
 
@@ -304,6 +300,8 @@ def register_gp8(mcp):
         if not TEMPLATE.is_file():
             raise ValueError('Set GP8_TEMPLATE to a local one-bar, six-string GP8 guitar template')
         s=Score(TEMPLATE)
+        if audio_features(TEMPLATE, s.doc):
+            raise ValueError("Use a blank template without backing audio or sync points")
         if len(s.ts)!=1 or len(s.bars)!=1 or len(tuning(s.ts[0]))!=6:
             raise ValueError('Expected a single six-string track and one bar')
         score=one(s.root,'Score')
