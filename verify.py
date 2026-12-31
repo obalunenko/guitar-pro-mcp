@@ -10,7 +10,7 @@ def make_fixture(path):
     with ZipFile(path, 'w') as z:
         z.writestr('Content/score.gpif', """<GPIF>
         <GPVersion>8.1.5</GPVersion><Score><Title/><Artist/></Score>
-        <MasterTrack><Automations><Automation><Type>Tempo</Type><Value>120 2</Value></Automation></Automations></MasterTrack>
+        <MasterTrack><Tracks>0</Tracks><Automations><Automation><Type>Tempo</Type><Value>120 2</Value></Automation></Automations></MasterTrack>
         <Tracks><Track id="0"><Name>Fixture</Name><Staves><Staff><Properties>
         <Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property>
         </Properties></Staff></Staves><Sounds><Sound><Name>Test</Name>
