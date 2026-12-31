@@ -3,7 +3,6 @@ import math
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import wave
 
 import numpy as np
@@ -38,12 +37,6 @@ def decode(path):
                 if rate==RATE:
                     return x
                 return np.interp(np.arange(0,len(x),rate/RATE),np.arange(len(x)),x).astype('f')
-    if not shutil.which('ffmpeg') and shutil.which('afconvert') and path.suffix.lower()=='.mp3':
-        with tempfile.TemporaryDirectory() as folder:
-            out=Path(folder)/'decoded.wav'
-            subprocess.run(['afconvert','-f','WAVE','-d','LEI16@22050','-c','1',str(path),str(out)],
-                           check=True,timeout=90)
-            return decode(out)
     data=subprocess.check_output([ffmpeg(),'-v','error','-nostdin','-protocol_whitelist','file,pipe',
         '-f',path.suffix[1:].lower(),'-i',str(path),'-t','1201','-ar',str(RATE),'-ac','1',
         '-f','f32le','pipe:1'],timeout=90)
