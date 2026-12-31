@@ -144,7 +144,7 @@ def register_practice(mcp,c):
     @mcp.tool()
     def score_versions(action:Literal['compare','undo','redo','checkpoint'],file_path:str,
                        other_path:str|None=None,output_path:str|None=None,track_index:int=0)->dict:
-        """Compare track positions or restore a chosen checkpoint into a new file. Undo selects the prior version, redo the later version."""
+        """Compare TAB, checkpoint or undo/redo into new files. Omit other_path to follow native edits in this server session."""
         if action=='compare':
             def dump(path):
                 if not path:
@@ -156,6 +156,9 @@ def register_practice(mcp,c):
                     p=Part(SimpleNamespace(current_song=gp.parse(path)),track_index)
                 return [json.dumps([p.open,p.capo])]+[json.dumps(b.data(),sort_keys=True) for b in p.frames]
             return dict(status='success',diff=list(unified_diff(dump(file_path),dump(other_path),lineterm='')))
+        from history import remember, restore
+        if action in ('undo','redo') and not other_path:
+            return restore(file_path,output_path,action)
         path=Path(file_path if action=='checkpoint' else other_path or '')
         if not output_path or path.suffix.lower() not in ('.gp','.gp3','.gp4','.gp5') or path.suffix!=Path(output_path).suffix:
             raise ValueError('Use matching score extensions and a new destination')
@@ -166,4 +169,5 @@ def register_practice(mcp,c):
             gp.parse(str(path))
         with staged(output_path) as temp:
             copyfile(path,temp)
+        remember(path,output_path)
         return dict(status='success',path=output_path)
