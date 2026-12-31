@@ -83,6 +83,30 @@ async def test(d):
         await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=chain)
         await call('set_gp8_amp',file_path=gpfile('chain'),output_path=gpfile('amp'),
                    amp_id='A07_StackRecti',parameters=[.6,.5,.5,.5,.5,.5,.5])
+        assert ids['A06_StackBritishStack']['controls']['gain']==1
+        assert ids['A05_StackBritishVintage']['controls']['gain']==0
+        assert ids['A08_StackModern']['channels']['crunch']==.5
+        assert ids['E30_EqGEq']['controls']['hz_1600']==4
+        for invalid_controls in [{'gain':1.2},{'bad':.1},{'mid':.2,'3':.3},{'channel':.4},{}]:
+            await call('set_gp8_amp',file_path=gpfile('chain'),output_path=gpfile('named'),
+                       controls=invalid_controls,fail=True)
+            assert not Path(gpfile('named')).exists()
+        await call('set_gp8_amp',file_path=gpfile('chain'),output_path=gpfile('named'),
+                   controls={'Gain':.72,'bass':.42,'middle':.63,'treble':.55,'presence':.44})
+        named=await call('get_gp8_effect_chain',file_path=gpfile('named'))
+        assert named['effects'][1]['parameters']==[1,.72,.42,.63,.55,.44,.7,0]
+        assert named['effects'][1]['controls']['gain']==.72
+        await call('set_gp8_effect_parameters',file_path=gpfile('named'),output_path=gpfile('digital'),
+                   effect_index=2,parameters={'time':.27,'feedback':.33,'mix':.16})
+        digital=await call('get_gp8_effect_chain',file_path=gpfile('digital'))
+        assert digital['effects'][2]['parameters']==[.27,.33,.16]
+        assert digital['effects'][1]==named['effects'][1]
+        await call('set_gp8_amp',file_path=gpfile('amp'),output_path=gpfile('recti'),
+                   controls={'channel':1,'middle':.74,'master':.64})
+        recti=(await call('get_gp8_effect_chain',file_path=gpfile('recti')))['effects'][1]
+        assert recti['id']=='A07_StackRecti' and recti['parameters']==[1,.5,.5,.74,.5,.5,.64]
+        assert recti['controls']['mid']==.74
+        print('Named RSE controls OK')
         await call('set_gp8_effect_parameters',file_path=gpfile('amp'),output_path=gpfile('patch'),
                    effect_index=2,parameters={'2':1.1},fail=True)
         await call('set_gp8_effect_parameters',file_path=gpfile('amp'),output_path=gpfile('patch'),
