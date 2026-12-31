@@ -73,6 +73,8 @@ def candidates(notes, tuning, limit, strategy):
             return
         n=notes[len(prefix)]
         for st,base in enumerate(tuning,1):
+            if n.locked and (st,n.midi-base)!=(n.string,n.fret):
+                continue
             if st not in prefix and 0<=n.midi-base<=limit:
                 yield from assign(prefix+(st,))
 

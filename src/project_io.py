@@ -53,7 +53,14 @@ def write_project(source, target, doc, verify, assets=None):
         with ZipFile(temp) as archive:
             if archive.testzip() is not None:
                 raise ValueError("Archive verification failed")
-        return verify(temp)
+        result=verify(temp)
+    from history import remember
+    try:
+        remember(source,target)
+    except OSError:
+        # A source can be removed after the verified output has been published.
+        pass
+    return result
 
 
 def register_exports(mcp):

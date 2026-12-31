@@ -502,7 +502,7 @@ string. Omit `source` for the in-memory legacy session. Pass a native GP8
 - `suggest_fingering` and `retune_track` preview changes. Pass `apply=true` to commit.
   Choose lowest_fret, highest_string, lowest_string, stay_in_position or phrase_aware.
   The search keeps up to 24 shapes per beat. Merge overlapping voices first.
-  The default `mode="preserve_pitch"` keeps pitch and rejects trills, slides and harmonics.
+  The default `mode="preserve_pitch"` keeps pitch. Natural harmonics, legacy taps, trills, slides and grace notes require their original string and tuning. Other supported harmonics follow the fretted pitch.
   Use `mode="preserve_fingering"` to keep every string and fret, including open
   strings. Keep the same number of strings. For E standard to Eb standard pass
   `tuning_high_first=[63,58,54,49,44,39]`. For Drop D pass `[64,59,55,50,45,38]`.
@@ -546,9 +546,8 @@ string. Omit `source` for the in-memory legacy session. Pass a native GP8
   fingerings and legato manually. Annotate writes the markings, simplify keeps
   the highest pitch per beat and voice, exercise repeats a range across the score.
 - `set_capo` uses a full capo and relative frets. Partial capos are unsupported.
-  `score_versions` uses explicit checkpoints. Compare shows tuning and timed TAB
-  differences. Undo and redo restore the chosen earlier or later snapshot to a
-  new path. Keep the snapshot files.
+  `score_versions` tracks up to 256 native GP8 output links per server session. Compare shows tuning and timed TAB
+  differences. Undo and redo follow the edit history into new files. Keep source files intact. After restart or for GP5, provide a checkpoint via other_path.
 - `convert_to_gp8` uses alphaTab to convert GP6 GPX, GP7 and legacy scores to
   GP8. Expect playback and layout differences. `import_midi` reads one pitched
   track into a 4/4 session at the first tempo with sixteenth-note quantization.

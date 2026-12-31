@@ -50,7 +50,10 @@ class Part:
                             f=int(value(p['Fret'],'Fret'))
                             tied=any(x.getAttribute('destination')=='true' for x in children(n,'Tie'))
                             ns.append(Hit(st,f,self.open[st-1]+f+self.capo,n,tied,
-                                bool(children(n,'Trill') or {'Harmonic','HarmonicType','Slide'} & p.keys())))
+                                bool(children(n,'Trill') or 'Slide' in p or
+                                     ('Harmonic' in p and 'HarmonicType' not in p) or
+                                     ('HarmonicType' in p and value(p['HarmonicType'],'HType')
+                                      not in ('Artificial','Pinch','Tap','Semi')))))
                         length=rhythm(s,b)
                         self.frames.append(Frame(mi,vi,bi,start,length,ns,b))
                         start+=length
@@ -69,7 +72,8 @@ class Part:
                     start=0
                     for bi,b in enumerate(v.beats):
                         ns=[Hit(n.string,n.value,self.open[n.string-1]+n.value+self.capo,n,n.type.name=='tie',
-                                bool(n.effect.harmonic or n.effect.trill or n.effect.slides or n.effect.grace))
+                                bool(getattr(n.effect.harmonic,'type',None) in (1,3)
+                                     or n.effect.trill or n.effect.slides or n.effect.grace))
                             for n in b.notes]
                         self.frames.append(Frame(mi,vi,bi,start,b.duration.time,ns,b))
                         start+=b.duration.time
@@ -123,6 +127,12 @@ class Part:
                 if (st,f)!=(n.string,n.fret):
                     changes.append(dict(measure=b.measure,voice=b.voice,beat=b.beat,
                         old=n.data(),string=st,fret=f))
+                if self.score:
+                    raw=props(n.raw)
+                    if 'HarmonicType' in raw and value(raw['HarmonicType'],'HType')=='Tap':
+                        interval=float(value(raw['HarmonicFret'],'HFret'))
+                        if f+interval>self.limit-self.capo:
+                            raise ValueError('Tapped harmonic target exceeds the fretboard')
                 n.string,n.fret=st,f
                 if self.score:
                     pitch(n.raw,self.track,st,f)
@@ -172,8 +182,13 @@ def register_positions(mcp,c):
             raise ValueError('Expected MIDI pitches')
         if mode=='preserve_fingering' and len(tuning_high_first)!=len(p.open):
             raise ValueError('Keeping fingering requires the same string count')
-        if mode=='preserve_pitch' and any(n.locked for b in p.frames for n in b.notes):
-            raise ValueError('Inspect harmonics, slides, grace notes and trills before retuning')
+        if limit<p.capo or any(base+p.capo>127 for base in tuning_high_first):
+            raise ValueError('New fretboard is incompatible with capo')
+        if mode=='preserve_pitch' and any(
+            n.locked and (n.string>len(tuning_high_first) or p.open[n.string-1]!=tuning_high_first[n.string-1])
+            for b in p.frames for n in b.notes
+        ):
+            raise ValueError('Keep tuning on strings with natural harmonics, legacy taps, slides, grace notes or trills')
         old=p.open
         p.open,p.limit=tuning_high_first,limit
         if source:

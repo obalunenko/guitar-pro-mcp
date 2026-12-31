@@ -103,6 +103,12 @@ async def test(d):
             converted=str(d/"convert.gp")
             await call("convert_to_gp8",file_path=a,output_path=converted)
             assert (await call("get_gp8_project",file_path=converted))["bars"][1]["time"]=="4/4"
+        undo=str(d/"undo.gp")
+        redo=str(d/"redo.gp")
+        await call("score_versions",action="undo",file_path=capo,output_path=undo)
+        await call("score_versions",action="redo",file_path=undo,output_path=redo)
+        assert Path(undo).read_bytes()==Path(a).read_bytes()
+        assert Path(redo).read_bytes()==Path(capo).read_bytes()
         ins=str(d/"insert.gp")
         await call("edit_gp8_timeline",file_path=a,output_path=ins,action="insert",index=1,count=2)
         assert (await call("get_measures",source=ins,count=4))["frames"][-1]["measure"]==3
@@ -152,7 +158,15 @@ async def test(d):
         assert (await call("get_measures"))["frames"]==drop
         print("Fixed fingering GP5/GP8 OK")
         tuned=str(d/"seven.gp")
-        await call("retune_track",source=a,fail=True,apply=True,output_path=tuned,tuning_high_first=[64,59,55,50,45,40])
+        pitched=str(d/"pitch-harmonic.gp")
+        await call("retune_track",source=a,apply=True,output_path=pitched,tuning_high_first=[63,58,54,49,44,39])
+        n=(await call("read_gp8_score",file_path=pitched))["beats"][2]["notes"][0]
+        assert n["midi"]==71 and n["effects"]["HarmonicType"]=="Pinch"
+        natural=str(d/"natural.gp")
+        await call("create_gp8_score",output_path=natural,bars=[[dict(duration=1,notes=[dict(string=1,fret=12,harmonic="Natural")])]])
+        await call("retune_track",source=natural,fail=True,apply=True,output_path=tuned,tuning_high_first=[63,58,54,49,44,39])
+        assert not Path(tuned).exists()
+        await call("retune_track",source=natural,tuning_high_first=[64,59,55,50,45,38])
         plain=str(d/"plain.gp")
         await call("create_gp8_score",output_path=plain,bars=[[dict(duration=1,notes=[dict(string=1,fret=5)])]])
         await call("retune_track",source=plain,apply=True,output_path=tuned,tuning_high_first=[63,58,54,49,44,39,34])
