@@ -6,7 +6,7 @@ import guitarpro.models as g
 from positions import Part
 from fretboard import candidates, Hit
 from project_io import staged
-from gp8 import value, one, children, VALUES
+from gp8 import value, one, children, VALUES, props
 from arrange import validate
 
 NAMES='C C# D D# E F F# G G# A A# B'.split()
@@ -54,7 +54,7 @@ def notation(p,b):
     return dur.value,dur.isDotted,(dur.tuplet.enters,dur.tuplet.times)
 
 
-def export_part(p,path):
+def xml_part(p):
     root=E.Element('score-partwise',version='4.0')
     item=node(node(root,'part-list'),'score-part',id='P1')
     node(item,'part-name',value(p.track,'Name') if p.score else p.track.name)
@@ -87,6 +87,8 @@ def export_part(p,path):
             node(st,'staff-lines',len(p.open))
             for j,x in enumerate(p.open[::-1],1):
                 spell(node(st,'staff-tuning',line=str(j)),x,'tuning-')
+            if p.capo:
+                node(st,'capo',p.capo)
         cursor=0
         for b in reversed(grouped[i]):
             if b.start==0 and cursor:
@@ -123,6 +125,44 @@ def export_part(p,path):
                     tech=node(nt,'technical')
                     node(tech,'string',n.string)
                     node(tech,'fret',n.fret)
+                    if p.score:
+                        marks=props(n.raw)
+                        natural=value(marks['HarmonicType'],'HType')=='Natural' if 'HarmonicType' in marks else False
+                        bend=float(value(marks['BendDestinationValue'],'Float','0'))/50 if 'BendDestinationValue' in marks else 0
+                        staccato=bool(int(value(n.raw,'Accent','0'))&1)
+                        tap='Tapped' in marks
+                        finger=value(n.raw,'LeftFingering')
+                        finger=' IMAC'.find(finger) if finger else 0
+                    else:
+                        e=n.raw.effect
+                        natural=isinstance(e.harmonic,g.NaturalHarmonic)
+                        bend=e.bend.points[-1].value/2 if e.bend and e.bend.points else 0
+                        staccato=e.staccato
+                        tap=b.raw.effect.slapEffect==g.SlapEffect.tapping
+                        finger=e.leftHandFinger.value
+                    if natural:
+                        node(node(tech,'harmonic'),'natural')
+                    if bend>0:
+                        node(node(tech,'bend'),'bend-alter',bend)
+                    if tap:
+                        node(tech,'tap','T')
+                    if finger>0:
+                        node(tech,'fingering',finger)
+                    if staccato:
+                        node(node(nt,'articulations'),'staccato')
+    return root
+
+
+def export_part(p,path,others=()):
+    root=xml_part(p)
+    for i,other in enumerate(others,2):
+        tree=xml_part(other)
+        desc=tree.find('part-list/score-part')
+        part=tree.find('part')
+        desc.set('id',f'P{i}')
+        part.set('id',f'P{i}')
+        root.find('part-list').append(desc)
+        root.append(part)
     with staged(path) as tmp:
         E.ElementTree(root).write(tmp,encoding='utf-8',xml_declaration=True)
 
@@ -159,6 +199,10 @@ def read_part(path,index):
         h=song.measureHeaders[i]
         h.number,h.start=i+1,song.measureHeaders[i-1].end if i else 960
         h.timeSignature=g.TimeSignature(num,g.Duration(den))
+        capo=int(m.findtext('attributes/staff-details/capo',str(t.offset)))
+        if not 0<=capo<=12 or (i and capo!=t.offset):
+            raise ValueError('Use a constant full capo')
+        t.offset=capo
         tuning=m.findall('attributes/staff-details/staff-tuning')
         if tuning:
             pitches=[unspell(x,'tuning-') for x in sorted(tuning,key=lambda x:-int(x.get('line')))]
@@ -210,27 +254,54 @@ def read_part(path,index):
                 fret=int(x.findtext('notations/technical/fret'))
             else:
                 st,fret=next((shape[0] for cost,shape in candidates([Hit(0,0,midi)],
-                    [s.value for s in t.strings],t.fretCount,'lowest_fret') if shape[0][0] not in used),(0,0))
-            if st in used or not 1<=st<=len(t.strings) or not 0<=fret<=36 or t.strings[st-1].value+fret!=midi:
+                    [s.value+t.offset for s in t.strings],t.fretCount-t.offset,'lowest_fret') if shape[0][0] not in used),(0,0))
+            if st in used or not 1<=st<=len(t.strings) or not 0<=fret<=36 or t.strings[st-1].value+t.offset+fret!=midi:
                 raise ValueError('TAB and pitch disagree or pitch unavailable')
             t.fretCount=max(t.fretCount,fret)
             tied=x.find("tie[@type='stop']") is not None
             b.notes.append(g.Note(b,string=st,value=fret,type=g.NoteType.tie if tied else g.NoteType.normal))
+            tech=x.find('notations/technical')
+            effect=b.notes[-1].effect
+            effect.staccato=x.find('notations/articulations/staccato') is not None
+            if tech is not None:
+                if tech.find('harmonic/natural') is not None:
+                    effect.harmonic=g.NaturalHarmonic()
+                if tech.find('tap') is not None:
+                    b.effect.slapEffect=g.SlapEffect.tapping
+                if tech.findtext('fingering') in ('1','2','3','4'):
+                    effect.leftHandFinger=g.Fingering(int(tech.findtext('fingering')))
+                amount=float(tech.findtext('bend/bend-alter','0'))
+                if amount:
+                    if not 0<amount<=12 or not (amount*2).is_integer():
+                        raise ValueError('Unsupported bend amount')
+                    effect.bend=g.BendEffect(g.BendType.bend,round(amount*100),
+                        [g.BendPoint(0,0),g.BendPoint(12,round(amount*2))])
     return song
 
 
 def register_xml(mcp,c):
     @mcp.tool('export_musicxml')
-    def export_musicxml(output_path:str,track_index:int=0,source:str|None=None)->dict[str,object]:
-        """Export one GP8 or legacy fretted part as MusicXML, excluding audio and effects."""
-        export_part(Part(c,track_index,source),output_path)
+    def export_musicxml(output_path:str,track_index:int=0,source:str|None=None,track_indices:list[int]|None=None)->dict[str,object]:
+        """Export selected fretted tracks including TAB, capo and common articulations."""
+        ids=track_indices or [track_index]
+        export_part(Part(c,ids[0],source),output_path,(Part(c,i,source) for i in ids[1:]))
         return dict(status='success',path=output_path)
 
     @mcp.tool('import_musicxml')
-    def import_musicxml(file_path:str,part_index:int=0)->dict[str,object]:
-        """Replace legacy session with one uncompressed MusicXML part. Save separately as GP5."""
+    def import_musicxml(file_path:str,part_index:int=0,part_indices:list[int]|None=None)->dict[str,object]:
+        """Replace legacy session with selected uncompressed MusicXML parts. Save separately as GP5."""
         from types import SimpleNamespace
-        song=read_part(file_path,part_index)
-        validate(Part(SimpleNamespace(current_song=song),0),0)
+        from arrange import duplicate
+        ids=part_indices or [part_index]
+        song=read_part(file_path,ids[0])
+        container=SimpleNamespace(song=song,score=None)
+        for i in ids[1:]:
+            other=read_part(file_path,i)
+            if [h.timeSignature for h in song.measureHeaders]!=[h.timeSignature for h in other.measureHeaders]:
+                raise ValueError('Match part meters and bar counts')
+            ti=duplicate(container,other.tracks[0])
+            song.tracks[ti].name=other.tracks[0].name
+        for ti in range(len(song.tracks)):
+            validate(container,ti)
         c.current_song=song
         return dict(status='success',measures=len(song.measureHeaders))

@@ -1,0 +1,169 @@
+"""Practice annotations and reversible exercises on existing guitar parts."""
+from pathlib import Path
+from typing import Literal
+from shutil import copyfile
+from difflib import unified_diff
+import json
+import guitarpro as gp
+from guitarpro import models as g
+from gp8 import prop, children, value
+from gp8_project import put
+from positions import Part
+from fretboard import issues
+from arrange import assign, validate
+from project_io import staged
+
+
+def practice(p,start,count,max_span,tempo,simplify,mark):
+    if not 0<=start<start+count<=p.count:
+        raise ValueError('Invalid range')
+    frames=[b for b in p.frames if start<=b.measure<start+count]
+    warnings=issues(frames,len(p.open),max_span,7)
+    plan=[]
+    previous={}
+    attacks={}
+    highest_rate=0
+    moves=0
+    stretches=0
+    for b in frames:
+        if not b.notes:
+            continue
+        chord=sorted(b.notes,key=lambda n:n.midi,reverse=True)
+        selected=chord[:1] if simplify else chord
+        if simplify:
+            assign(p,b.raw,[n.raw for n in selected])
+        active=[n.fret for n in selected if n.fret]
+        low,high=min(active,default=0),max(active,default=0)
+        pos=previous.get(b.voice,low)
+        if low:
+            new=max(1,high-3,min(pos,low))
+            moves+=abs(new-pos)
+            previous[b.voice]=new
+            pos=new
+            stretches=max(stretches,high-low)
+        attack=any(not n.tied for n in selected)
+        direction=None
+        if attack:
+            direction=('Down','Up')[attacks.get(b.voice,0)%2]
+            attacks[b.voice]=attacks.get(b.voice,0)+1
+            highest_rate=max(highest_rate,tempo*16/float(b.length or 60))
+            if mark:
+                if p.score:
+                    if not children(b.raw,'Properties'):
+                        from gp8 import add
+                        add(b.raw,'Properties')
+                    prop(b.raw,'PickStroke','Direction',direction)
+                else:
+                    b.raw.effect.pickStroke=g.BeatStrokeDirection[direction.lower()]
+        fingers=[]
+        for n in selected:
+            f=n.fret-pos+1 if n.fret else 0
+            if not 0<=f<=4 or (n.fret and not f):
+                f=None
+            fingers.append(dict(string=n.string,fret=n.fret,finger=f))
+            if mark and f and not n.tied:
+                if p.score:
+                    put(n.raw,'LeftFingering',' IMAC'[f])
+                else:
+                    n.raw.effect.leftHandFinger=g.Fingering(f)
+        plan.append(dict(measure=b.measure,voice=b.voice,beat=b.beat,pick=direction,
+                         position=pos,fingers=fingers))
+    score=min(100,round(5*highest_rate+5*stretches+20*moves/max(1,len(plan))+3*len(warnings)))
+    return dict(status='success',difficulty=score,peak_attacks_per_second=round(highest_rate,2),
+                shifts_in_frets=moves,span=stretches,issues=warnings,plan=plan)
+
+
+def register_practice(mcp,c):
+    @mcp.tool()
+    def practice_track(track_index:int=0,source:str|None=None,start:int=0,count:int|None=None,
+                       tempo:int=120,max_span:int=5,action:Literal['analyze','annotate','simplify','exercise']='analyze',
+                       repeats:int=2,output_path:str|None=None)->dict:
+        """Estimate difficulty at practice BPM. Annotate alternate picking/fingers, keep top notes or loop selected bars in a new exercise."""
+        if not 20<=tempo<=400 or not 1<=max_span<=24:
+            raise ValueError('Invalid tempo or reach')
+        p=Part(c,track_index,source)
+        count=p.count-start if count is None else count
+        result=practice(p,start,count,max_span,tempo,action=='simplify',action=='annotate')
+        if action=='exercise':
+            if not 1<=repeats<=32 or count*repeats>512:
+                raise ValueError('Invalid repeat count')
+            if p.score:
+                from score_ops import splice, automate, Point
+                s=p.score
+                if start+count<p.count:
+                    splice(s,start+count,p.count-start-count,True)
+                if start:
+                    splice(s,0,start,True)
+                for _ in range(repeats-1):
+                    for h in s.bars[:count]:
+                        s.bars.append(s.master.appendChild(h.cloneNode(True)))
+                for a in list(s.root.getElementsByTagName('Automation')):
+                    if value(a,'Type')=='Tempo':
+                        a.parentNode.removeChild(a)
+                automate(s,track_index,[Point(bar=0,tempo=tempo)])
+            else:
+                from copy import deepcopy
+                song=p.song
+                headers=song.measureHeaders[start:start+count]
+                originals=[t.measures[start:start+count] for t in song.tracks]
+                song.measureHeaders=[]
+                for t in song.tracks:
+                    t.measures=[]
+                song.tempo=tempo
+                for j in range(count*repeats):
+                    h=deepcopy(headers[j%count])
+                    h.start=song.measureHeaders[-1].end if j else 960
+                    h.number=j+1
+                    song.measureHeaders.append(h)
+                    for t,ms in zip(song.tracks,originals):
+                        old=ms[j%count]
+                        m=deepcopy(old,{id(old.track):t,id(old.header):h})
+                        for v in m.voices:
+                            for b in v.beats:
+                                b.start=h.start+b.start-old.header.start
+                        t.measures.append(m)
+        if action!='analyze':
+            validate(p,track_index)
+            p.publish(output_path)
+        return result
+
+    @mcp.tool()
+    def set_capo(fret:int,track_index:int=0,source:str|None=None,output_path:str|None=None)->dict:
+        """Set full capo while retaining fret numbers relative to it."""
+        p=Part(c,track_index,source)
+        if not 0<=fret<=min(12,p.limit):
+            raise ValueError('Invalid capo')
+        old=p.capo
+        p.capo=fret
+        if p.score:
+            prop(p.staff,'CapoFret','Fret',fret)
+        else:
+            p.track.offset=fret
+        return p.keep_fingering([x+old-fret for x in p.open],True,output_path)
+
+    @mcp.tool()
+    def score_versions(action:Literal['compare','undo','redo','checkpoint'],file_path:str,
+                       other_path:str|None=None,output_path:str|None=None,track_index:int=0)->dict:
+        """Compare track positions or restore a chosen checkpoint into a new file. Undo selects the prior version, redo the later version."""
+        if action=='compare':
+            def dump(path):
+                if not path:
+                    raise ValueError('Supply both versions')
+                if Path(path).suffix.lower()=='.gp':
+                    p=Part(c,track_index,path)
+                else:
+                    from types import SimpleNamespace
+                    p=Part(SimpleNamespace(current_song=gp.parse(path)),track_index)
+                return [json.dumps([p.open,p.capo])]+[json.dumps(b.data(),sort_keys=True) for b in p.frames]
+            return dict(status='success',diff=list(unified_diff(dump(file_path),dump(other_path),lineterm='')))
+        path=Path(file_path if action=='checkpoint' else other_path or '')
+        if not output_path or path.suffix.lower() not in ('.gp','.gp3','.gp4','.gp5') or path.suffix!=Path(output_path).suffix:
+            raise ValueError('Use matching score extensions and a new destination')
+        if path.suffix.lower()=='.gp':
+            from gp8 import Score
+            Score(path)
+        else:
+            gp.parse(str(path))
+        with staged(output_path) as temp:
+            copyfile(path,temp)
+        return dict(status='success',path=output_path)

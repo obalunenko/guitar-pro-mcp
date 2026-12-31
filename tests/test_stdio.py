@@ -84,7 +84,7 @@ class StdioTest(unittest.TestCase):
         self.assertIn("tools", initialized["capabilities"])
         request("notifications/initialized")
         tools = request("tools/list", {})["tools"]
-        self.assertEqual(len(tools), 65)
+        self.assertEqual(len(tools), 73)
         self.assertTrue(all("ctx" not in tool["inputSchema"]["properties"] for tool in tools))
 
         call("get_song_info", expected="error")
@@ -174,6 +174,10 @@ class StdioTest(unittest.TestCase):
         call("create_guitar_part",chords=["Am","E5"],duration=4,apply=True)
         assert call("analyze_harmony")["bars"][0]["beats"][0] is not None
         self.assertEqual(called | {
+            "import_gp8_effects",
+            "convert_to_gp8","import_midi",
+            "practice_track","set_capo","score_versions",
+            "edit_gp8_timeline","automate_gp8_mix",
             'list_gp8_effects',
             'get_gp8_effect_chain',
             'set_gp8_effect_chain',

@@ -50,15 +50,20 @@ def tuning(t):
     return [int(s) for s in value(p['Tuning'],'Pitches').split()][::-1]
 
 
+def capo(t):
+    p=props(one(one(t,'Staves'),'Staff'))
+    if 'PartialCapoFret' in p and int(value(p['PartialCapoFret'],'Fret','0')):
+        raise ValueError('Partial capo is unsupported')
+    return int(value(p['CapoFret'],'Fret','0')) if 'CapoFret' in p else 0
+
+
 def pitch(n,t,string,fret):
     staff=one(one(t,'Staves'),'Staff')
     p=props(staff)
-    if any(int(value(p[k],'Fret','0')) for k in ('CapoFret','PartialCapoFret') if k in p):
-        raise ValueError('Capo editing is not supported')
     pitches=tuning(t)
-    if not 1<=string<=len(pitches) or not 0<=fret<=int(value(p['FretCount'],'Number','24') if 'FretCount' in p else 24):
+    if not 1<=string<=len(pitches) or fret<0 or fret+capo(t)>int(value(p['FretCount'],'Number','24') if 'FretCount' in p else 24):
         raise ValueError('String or fret outside track range')
-    midi=pitches[string-1]+fret
+    midi=pitches[string-1]+fret+capo(t)
     if midi>127:
         raise ValueError('Pitch outside MIDI range')
     prop(n,'String','String',len(pitches)-string)
@@ -133,8 +138,8 @@ class Note8(Strict):
         if self.trill_fret is not None:
             staff=one(one(t,'Staves'),'Staff')
             limit=int(value(props(staff)['FretCount'],'Number','24')) if 'FretCount' in props(staff) else 24
-            tr=tuning(t)[self.string-1]+self.trill_fret
-            if self.trill_fret==self.fret or self.trill_fret>limit or tr>127:
+            tr=tuning(t)[self.string-1]+self.trill_fret+capo(t)
+            if self.trill_fret==self.fret or self.trill_fret+capo(t)>limit or tr>127:
                 raise ValueError('Invalid trill target')
             add(n,'Trill',tr)
         for flag,name in [(self.palm_mute,'PalmMuted'),(self.tapping,'Tapped'),

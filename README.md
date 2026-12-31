@@ -65,7 +65,7 @@ Use absolute paths and a new output filename for each write. Measures, beats, vo
 | `get_gp8_sounds` | Inspect the RSE chain |
 | `set_gp8_guitar_sound` | Apply the distortion preset or keep other effects and adjust digital delay |
 
-Capo and tied-note pitch edits are unsupported. Edits can leave unused XML entries. The archive limit is 128 MiB uncompressed. For creation, set the server environment variable `GP8_TEMPLATE` to an absolute path to your own blank GP8 file with one six-string electric guitar track, one bar and one tempo automation. Alternatively use `src/template.gp` in a checkout. The template is local and excluded from version control. New scores inherit its sound chain, metadata and embedded assets. Use a dedicated clean template. Reading and editing existing scores require no template.
+Partial capo and tied-note pitch edits are unsupported. Edits can leave unused XML entries. The archive limit is 128 MiB uncompressed. For creation, set the server environment variable `GP8_TEMPLATE` to an absolute path to your own blank GP8 file with one six-string electric guitar track, one bar and one tempo automation. Alternatively use `src/template.gp` in a checkout. The template is local and excluded from version control. New scores inherit its sound chain, metadata and embedded assets. Use a dedicated clean template. Reading and editing existing scores require no template.
 
 GP8 and RSE writes validate a temporary archive and publish it using a hard link on the same filesystem. Existing files are never replaced. Use a local filesystem supporting hard links. The reader reports detected backing audio and sync points in `audio_features`. Replacing bars in flagged projects requires `allow_lossy=true`. Check synchronization in Guitar Pro afterwards.
 
@@ -156,7 +156,7 @@ Use `load_guitar_pro` and `save_guitar_pro` with .gp3, .gp4 or .gp5 files. The s
 
 ## Verification
 
-`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 65 registered tools. Review exported scores in Guitar Pro before relying on playback.
+`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the registered tools. Review exported scores in Guitar Pro before relying on playback.
 
 ## Upstream documentation
 
@@ -514,10 +514,10 @@ string. Omit `source` for the in-memory legacy session. Pass a native GP8
   Copy and repeat replace existing destination bars at `at` with matching meters.
   Import_track reads a compatible legacy donor. Delete_notes and delete_track
   take effect immediately in the working session.
-- `export_musicxml` writes a single TAB part. `import_musicxml` replaces the
-  legacy session with one score-partwise part (up to seven strings, two voices,
+- `export_musicxml` writes selected TAB parts. `import_musicxml` replaces the
+  legacy session with selected score-partwise parts (up to seven strings, two voices,
   explicit rests, single dots and supported tuplets). Audio, RSE, tempo maps
-  and playing effects are outside this exchange format.
+  and complex playing effects are outside this exchange format.
 - `create_guitar_part` accepts aligned numeric ASCII rows or compact string:fret
   tokens separated by spaces, plus for a chord and dash for a rest. Aligned TAB
   uses equal durations per attack. Bars are regrouped into 4/4. Alternatively use
@@ -529,3 +529,28 @@ string. Omit `source` for the in-memory legacy session. Pass a native GP8
   ignoring bends and other sounding effects. For the optional music21 engine,
   run `uv run --with-requirements requirements-analysis.txt python guitar_pro_stdio.py`
   and request `engine="music21"`. The default engine runs offline.
+
+## Score operations and practice
+
+- `edit_gp8_timeline` inserts or deletes bars, imports a fretted part from a
+  second GP8 with matching meters, or combines voices on a 64th-note grid.
+  The merge splits sustained notes using ties. Collisions, incompatible effects
+  and unsupported subdivisions fail before publication. Check repeat boundaries,
+  custom layouts, lyrics and automation after structural edits. Donor audio
+  assets and later mix automation are outside the track transfer.
+- `automate_gp8_mix` sets tempo, E56 pan and volume at fractional bar positions.
+  `import_gp8_effects` lists effects from reference GP8 projects and can append
+  selected slots with their original settings.
+- `practice_track` estimates difficulty on a 0–100 heuristic scale at a supplied
+  tempo. The plan assumes alternate picking and one finger per fret. Check chord
+  fingerings and legato manually. Annotate writes the markings, simplify keeps
+  the highest pitch per beat and voice, exercise repeats a range across the score.
+- `set_capo` uses a full capo and relative frets. Partial capos are unsupported.
+  `score_versions` uses explicit checkpoints. Compare shows tuning and timed TAB
+  differences. Undo and redo restore the chosen earlier or later snapshot to a
+  new path. Keep the snapshot files.
+- `convert_to_gp8` uses alphaTab to convert GP6 GPX, GP7 and legacy scores to
+  GP8. Expect playback and layout differences. `import_midi` reads one pitched
+  track into a 4/4 session at the first tempo with sixteenth-note quantization.
+  For MusicXML use track_indices or part_indices to exchange multiple parts.
+  Basic bends, natural harmonics, tapping, staccato and fingering are supported.
