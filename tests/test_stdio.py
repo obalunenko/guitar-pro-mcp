@@ -165,6 +165,9 @@ class StdioTest(unittest.TestCase):
         call("get_measures")
         call("find_playability_issues")
         call("suggest_fingering")
+        call("analyze_track")
+        result=call("arrange_track",action="duplicate")
+        call("arrange_track",action="delete_track",track_index=result["track"])
         call("retune_track",tuning_high_first=[64,59,55,50,45,40,35])
         self.assertEqual(called | {
             'list_gp8_effects',

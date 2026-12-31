@@ -68,6 +68,10 @@ async def test(d):
         await call('create_gp8_score',output_path=a,bars=bars,title='GP8 Native',tempo=96)
         assert (await call("get_measures",source=a))["frames"][0]["notes"][0]["midi"]==69
         await call("suggest_fingering",source=a,apply=True,output_path=str(d/"positions.gp"))
+        split=str(d/"split.gp")
+        await call("arrange_track",action="split",source=a,output_path=split)
+        assert (await call("get_measures",source=split,track_index=1))["frames"][0]["notes"][0]["midi"]==69
+        assert not (await call("get_measures",source=split))["frames"][0]["notes"]
         tuned=str(d/"seven.gp")
         await call("retune_track",source=a,fail=True,apply=True,output_path=tuned,tuning_high_first=[64,59,55,50,45,40])
         plain=str(d/"plain.gp")
