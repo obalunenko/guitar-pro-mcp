@@ -65,6 +65,7 @@ class Effects(Strict):
     trill_duration: Literal[16,32,64] = 16
     grace_fret: int | None = Field(None,ge=0,le=36)
     tapping: bool = Field(False,description='Applies to the entire beat')
+    slap_pop: Literal["slapping","popping"] | None = None
     tremolo_bar: Curve | None = Field(None,description='Applies to the entire beat')
 
     def apply(self,n):
@@ -83,6 +84,10 @@ class Effects(Strict):
             e.trill=m.TrillEffect(self.trill_fret,m.Duration(self.trill_duration))
         if self.grace_fret is not None:
             e.grace=m.GraceEffect(fret=self.grace_fret)
+        if self.slap_pop:
+            if self.tapping:
+                raise ValueError("Choose one right-hand technique")
+            n.beat.effect.slapEffect=m.SlapEffect[self.slap_pop]
         if self.tapping:
             n.beat.effect.slapEffect=m.SlapEffect.tapping
         if self.tremolo_bar:

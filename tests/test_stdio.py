@@ -84,7 +84,7 @@ class StdioTest(unittest.TestCase):
         self.assertIn("tools", initialized["capabilities"])
         request("notifications/initialized")
         tools = request("tools/list", {})["tools"]
-        self.assertGreaterEqual(len(tools), 58)
+        self.assertEqual(len(tools), 65)
         self.assertTrue(all("ctx" not in tool["inputSchema"]["properties"] for tool in tools))
 
         call("get_song_info", expected="error")
@@ -171,6 +171,8 @@ class StdioTest(unittest.TestCase):
         call("retune_track",tuning_high_first=[64,59,55,50,45,40,35])
         call("export_musicxml",output_path=gp5+".xml")
         call("import_musicxml",file_path=gp5+".xml")
+        call("create_guitar_part",chords=["Am","E5"],duration=4,apply=True)
+        assert call("analyze_harmony")["bars"][0]["beats"][0] is not None
         self.assertEqual(called | {
             'list_gp8_effects',
             'get_gp8_effect_chain',

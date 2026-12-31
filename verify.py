@@ -56,7 +56,7 @@ async def test(d):
             assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
         off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
         assert off[0]['effects']==info[0]['effects'][:3]
-        assert len(tools)>=58
+        assert len(tools)==65
         a,b,c=[str(d/f'{x}.gp') for x in 'abc']
         bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
                {'notes':[{'string':1,'fret':6,'tapping':True}]},
@@ -319,6 +319,21 @@ async def test(d):
             curve=beats[i].effect.tremoloBar if i<22 else es[i].bend
             spec=next(iter(fx[i].values()))
             assert curve.type.name==spec['kind'] and curve.points[-1].value==2*spec['points'][-1]['semitones']
-        print('GP upgrade OK: registered tools, 2 tracks, 27 effects, GP5/JSON, validation')
+        from importlib.util import find_spec
+        if find_spec('music21'):
+            part=await call('create_guitar_part',chords=['C','F','G','C'],duration=4,apply=True)
+            await call('save_guitar_pro',file_path=str(d/'harmony.gp5'))
+            await call('load_guitar_pro',file_path=str(d/'harmony.gp5'))
+            legacy=await call('analyze_harmony',engine='music21')
+            harmony_bars=[[dict(duration=4,notes=[dict(string=st,fret=f) for st,f in shape])
+                           for shape in part['events']]]
+            native_path=str(d/'harmony.gp')
+            await call('create_gp8_score',output_path=native_path,bars=harmony_bars)
+            native=await call('analyze_harmony',engine='music21',source=native_path)
+            assert native==legacy and native['key']['name']=='C major'
+            assert native['bars'][0]['beats']==['C','F','G','C']
+            assert native['bars'][0]['chord'] is None
+            print('music21 GP5/GP8 OK')
+        print('GP upgrade OK: 65 tools, 2 tracks, 27 effects, GP5/JSON, validation')
 with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(asyncio.wait_for(test(Path(tmp)),60))

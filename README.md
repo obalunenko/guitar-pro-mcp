@@ -123,7 +123,7 @@ Use `load_guitar_pro` and `save_guitar_pro` with .gp3, .gp4 or .gp5 files. The s
 
 ## Verification
 
-`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 55 registered tools. Review exported scores in Guitar Pro before relying on playback.
+`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 65 registered tools. Review exported scores in Guitar Pro before relying on playback.
 
 ## Upstream documentation
 
@@ -456,3 +456,39 @@ The implementation uses the PyGuitarPro library to parse and manipulate Guitar P
 ## License
 
 This project is licensed under the MIT License.
+
+## Fretted parts and exchange
+
+All track, measure, voice and beat indexes start at zero. String 1 is the highest
+string. Omit `source` for the in-memory legacy session. Pass a native GP8
+`source` and a new `output_path` for file edits. Save legacy edits separately.
+
+- `get_measures` returns offsets within each bar in 960 ticks per quarter.
+  `analyze_track` counts chords and separates single notes at MIDI 48.
+  `find_playability_issues` flags jumps, stretches, collisions and overlapping voices.
+- `suggest_fingering` and `retune_track` preview changes. Pass `apply=true` to commit.
+  Choose lowest_fret, highest_string, lowest_string, stay_in_position or phrase_aware.
+  The search keeps up to 24 shapes per beat. Merge overlapping voices first.
+  No octave substitution or note removal. Retuning rejects trills, slides and harmonics.
+- `arrange_track` actions duplicate, rhythm, split and split_parts create new tracks.
+  Split extracts the highest note by default. Split_parts moves single-note beats.
+  Monophonic retains the highest note per selected beat. Select notes with strings,
+  min_midi, beat and voice. Move and merge_voices need aligned rhythms.
+  Copy and repeat replace existing destination bars at `at` with matching meters.
+  Import_track reads a compatible legacy donor. Delete_notes and delete_track
+  take effect immediately in the working session.
+- `export_musicxml` writes a single TAB part. `import_musicxml` replaces the
+  legacy session with one score-partwise part (up to seven strings, two voices,
+  explicit rests, single dots and supported tuplets). Audio, RSE, tempo maps
+  and playing effects are outside this exchange format.
+- `create_guitar_part` accepts aligned numeric ASCII rows or compact string:fret
+  tokens separated by spaces, plus for a chord and dash for a rest. Aligned TAB
+  uses equal durations per attack. Bars are regrouped into 4/4. Alternatively use
+  chord symbols and block, arpeggio or pedal patterns. Preview before replacing
+  the session with `apply=true`. Tunings include standard, eb, drop_d, bass and seven.
+  Legacy note effects support slap_pop values slapping and popping.
+- `analyze_harmony` estimates key by duration-weighted pitch class correlation
+  and labels chord sets per meter beat and bar. Estimates use fretted pitches,
+  ignoring bends and other sounding effects. For the optional music21 engine,
+  run `uv run --with-requirements requirements-analysis.txt python guitar_pro_stdio.py`
+  and request `engine="music21"`. The default engine runs offline.
