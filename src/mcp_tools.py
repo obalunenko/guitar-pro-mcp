@@ -1,3 +1,4 @@
+from interchange import register_xml
 from arrange import register_arrange
 from positions import register_positions
 from rse_engine import register_engine
@@ -98,6 +99,7 @@ def setup_mcp_tools(mcp: MCPServer, controller) -> None:
     register_exports(mcp)
     register_positions(mcp,controller)
     register_arrange(mcp,controller)
+    register_xml(mcp,controller)
 
     @mcp.tool("add_gp_note")
     def add_gp_note(ctx: Context, track_index: int, measure_index: int, string: int, fret: int,

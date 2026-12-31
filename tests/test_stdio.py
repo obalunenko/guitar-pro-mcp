@@ -169,6 +169,8 @@ class StdioTest(unittest.TestCase):
         result=call("arrange_track",action="duplicate")
         call("arrange_track",action="delete_track",track_index=result["track"])
         call("retune_track",tuning_high_first=[64,59,55,50,45,40,35])
+        call("export_musicxml",output_path=gp5+".xml")
+        call("import_musicxml",file_path=gp5+".xml")
         self.assertEqual(called | {
             'list_gp8_effects',
             'get_gp8_effect_chain',
