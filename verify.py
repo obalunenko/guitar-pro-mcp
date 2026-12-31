@@ -53,7 +53,7 @@ async def test(d):
             assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
         off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
         assert off[0]['effects']==info[0]['effects'][:3]
-        assert len(tools)==44
+        assert len(tools)==46
         a,b,c=[str(d/f'{x}.gp') for x in 'abc']
         bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
                {'notes':[{'string':1,'fret':6,'tapping':True}]},
@@ -64,6 +64,36 @@ async def test(d):
                {'duration':2,'notes':[{'string':2,'fret':9,'vibrato':True}]}]]
         await call('create_gp8_score',output_path=a,bars=bars,title='GP8 Native',tempo=96)
         await call('create_gp8_score',output_path=a,bars=bars,fail=True)
+        project=str(d/'project.gp')
+        solo=str(d/'solo.gp')
+        before=await call('read_gp8_score',file_path=a)
+        await call('edit_gp8_project',file_path=a,output_path=project,bars=[dict(index=0,time=[3,4])],fail=True)
+        assert not Path(project).exists()
+        await call('edit_gp8_project',file_path=a,output_path=project,metadata=dict(album='Demo'),
+                   tracks=[dict(index=0,add=True,name='Solo',tuning_high_first=[63,58,54,49,44,39])],
+                   append_bars=1,bars=[dict(index=2,time=[3,4],section='Lead',tempo=132,accidentals=-1)])
+        summary=await call('get_gp8_project',file_path=project)
+        assert summary['metadata']['album']=='Demo' and summary['tracks'][1]['name']=='Solo'
+        assert summary['bars'][2]==dict(time='3/4',section='Lead')
+        assert [a['value'] for a in summary['tempos']]==['96 2','132 2']
+        assert (await call('read_gp8_score',file_path=project))['beats']==before['beats']
+        assert (await call('read_gp8_score',file_path=project,track_index=1))['beats']==[]
+        await call('write_gp8_bars',file_path=project,output_path=solo,track_index=1,start=2,
+                   bars=[[dict(duration=2,dotted=True,notes=[dict(string=1,fret=6)])]])
+        shifted=str(d/'shifted.gp')
+        await call('edit_gp8_project',file_path=solo,output_path=shifted,
+                   tracks=[dict(index=1,transpose=1,tuning_high_first=[64,59,55,50,45,40])])
+        assert (await call('read_gp8_score',file_path=shifted,track_index=1))['beats'][0]['notes'][0]['midi']==71
+        assert (await call('read_gp8_score',file_path=shifted))['beats']==before['beats']
+        assert (await call('read_gp8_score',file_path=a))==before
+        if os.getenv('TEST_ALPHATAB'):
+            import mido
+            multi=d/'multi.mid'
+            await call('export_gp_to_midi',file_path=shifted,output_path=str(multi))
+            mid=mido.MidiFile(multi)
+            assert any(m.type=='note_on' and m.note==71 and m.velocity for m in mid.tracks[1])
+            assert any(m.type=='set_tempo' and round(mido.tempo2bpm(m.tempo))==132 for m in mid)
+        print('GP8 project OK')
         if os.getenv("TEST_ALPHATAB"):
             import mido
             midi = d / "export.mid"
@@ -150,6 +180,6 @@ async def test(d):
             curve=beats[i].effect.tremoloBar if i<22 else es[i].bend
             spec=next(iter(fx[i].values()))
             assert curve.type.name==spec['kind'] and curve.points[-1].value==2*spec['points'][-1]['semitones']
-        print('GP upgrade OK: 44 tools, 2 tracks, 27 effects, GP5/JSON, validation')
+        print('GP upgrade OK: 46 tools, 2 tracks, 27 effects, GP5/JSON, validation')
 with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(asyncio.wait_for(test(Path(tmp)),60))

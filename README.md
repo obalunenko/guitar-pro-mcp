@@ -45,13 +45,30 @@ npm ci --ignore-scripts --prefix src/gp_backend
 GP8_TEMPLATE=/absolute/path/to/blank.gp TEST_ALPHATAB=1 uv run python verify.py
 ```
 
+## GP8 project editing
+
+Use `get_gp8_project` to inspect track IDs, metadata, sections, time signatures and tempo events. Pass zero-based positions to `edit_gp8_project`. Example arguments follow.
+
+```json
+{
+  "file_path": "/tmp/source.gp",
+  "output_path": "/tmp/arrangement.gp",
+  "metadata": {"album": "Demo"},
+  "tracks": [{"index": 0, "add": true, "name": "Solo"}],
+  "append_bars": 2,
+  "bars": [{"index": 1, "tempo": 132, "section": "Solo", "letter": "B", "accidentals": -1}]
+}
+```
+
+New parts inherit an existing single-staff guitar's sound and tuning. They start with empty bars. Use `write_gp8_bars` to fill them. Existing custom print views are preserved without generating additional part layouts. A track edit can also specify `transpose` in semitones or `tuning_high_first` with the original string count. Retuning keeps frets and updates pitches. Capos, trills, harmonics and out-of-range pitches may prevent these edits. Time changes such as `"time":[3,4]` affect a single empty measure. Tempo events are set at the start of the given measure. Use an empty section name to remove a marker.
+
 ## Legacy projects
 
 Use `load_guitar_pro` and `save_guitar_pro` with .gp3, .gp4 or .gp5 files. The session keeps one active score. Use `add_gp_notes` for an atomic batch and `set_gp_tuning` for string pitches. JSON uses the gp-score-1 schema. MIDI export includes tempo changes. Check playback and articulations separately.
 
 ## Verification
 
-`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 44 registered tools. Review exported scores in Guitar Pro before relying on playback.
+`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 46 registered tools. Review exported scores in Guitar Pro before relying on playback.
 
 ## Upstream documentation
 
