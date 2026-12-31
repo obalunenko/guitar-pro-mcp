@@ -1,0 +1,127 @@
+"""Read a legacy session or a native project into timed fretboard frames."""
+from copy import deepcopy
+from fractions import Fraction
+from editor import track_at
+from gp8 import Score, VALUES, tuning, pitch, props, value, children, one
+from fretboard import Frame, Hit, Strategy, solve, issues
+
+
+def rhythm(s,b):
+    r=s.table['Rhythm'][one(b,'Rhythm').getAttribute('ref')]
+    ticks=Fraction(3840, next(k for k,v in VALUES.items() if v==value(r,'NoteValue')))
+    for dot in children(r,'AugmentationDot'):
+        ticks *= 2-Fraction(1,2**int(dot.getAttribute('count') or 1))
+    for tag in ('PrimaryTuplet','SecondaryTuplet'):
+        for ratio in children(r,tag):
+            ticks *= Fraction(int(ratio.getAttribute('den')),int(ratio.getAttribute('num')))
+    return 0 if children(b,'GraceNotes') else ticks
+
+
+class Part:
+    def __init__(self,c,index,source=None):
+        self.c,self.index=c,index
+        self.frames=[]
+        if source:
+            self.score=s=Score(source)
+            if not 0<=index<len(s.ts):
+                raise ValueError('Unknown track')
+            self.track=t=s.ts[index]
+            self.open=tuning(t)
+            self.count=len(s.bars)
+            self.staff=one(one(t,'Staves'),'Staff')
+            p=props(self.staff)
+            if any(int(value(p[k],'Fret','0')) for k in ('CapoFret','PartialCapoFret') if k in p):
+                raise ValueError('Remove capo before refingering')
+            self.limit=int(value(p['FretCount'],'Number','24')) if 'FretCount' in p else 24
+            for mi in range(self.count):
+                bar=s.bar(index,mi,True)
+                for vi in range(len(value(bar,'Voices').split())):
+                    v=s.ref(bar,'Voices','Voice',vi,True)
+                    if v is None:
+                        continue
+                    start=0
+                    for bi in range(len(value(v,'Beats').split())):
+                        b=s.ref(v,'Beats','Beat',bi,True)
+                        ns=[]
+                        for ni in range(len(value(b,'Notes').split())):
+                            n=s.ref(b,'Notes','Note',ni,True)
+                            p=props(n)
+                            st=len(self.open)-int(value(p['String'],'String'))
+                            f=int(value(p['Fret'],'Fret'))
+                            tied=any(x.getAttribute('destination')=='true' for x in children(n,'Tie'))
+                            ns.append(Hit(st,f,self.open[st-1]+f,n,tied,
+                                bool(children(n,'Trill') or {'Harmonic','HarmonicType','Slide'} & p.keys())))
+                        length=rhythm(s,b)
+                        self.frames.append(Frame(mi,vi,bi,start,length,ns,b))
+                        start+=length
+        else:
+            self.score=None
+            self.song=deepcopy(c.current_song)
+            self.track=t=track_at(self.song,index)
+            if t.offset or t.isPercussionTrack:
+                raise ValueError('Expected fretted track without capo')
+            self.open=[x.value for x in t.strings]
+            self.limit=t.fretCount
+            self.count=len(t.measures)
+            for mi,m in enumerate(t.measures):
+                for vi,v in enumerate(m.voices):
+                    start=0
+                    for bi,b in enumerate(v.beats):
+                        ns=[Hit(n.string,n.value,self.open[n.string-1]+n.value,n,n.type.name=='tie',
+                                bool(n.effect.harmonic or n.effect.trill or n.effect.slides or n.effect.grace))
+                            for n in b.notes]
+                        self.frames.append(Frame(mi,vi,bi,start,b.duration.time,ns,b))
+                        start+=b.duration.time
+
+    def publish(self,out):
+        if self.score:
+            if not out:
+                raise ValueError('Provide a new .gp output_path')
+            for vi in {b.voice for b in self.frames}:
+                self.score.validate_ties(self.index,vi)
+            self.score.save(out)
+        else:
+            if out:
+                raise ValueError('Save the legacy session separately')
+            self.c.current_song=self.song
+
+    def position(self,strategy,apply,out):
+        before=issues(self.frames,len(self.open),5,7)
+        path=solve(self.frames,self.open,self.limit,strategy)
+        changes=[]
+        for b,shape in zip((b for b in self.frames if b.notes),path):
+            for n,(st,f) in zip(b.notes,shape):
+                if (st,f)!=(n.string,n.fret):
+                    changes.append(dict(measure=b.measure,voice=b.voice,beat=b.beat,
+                        old=n.data(),string=st,fret=f))
+                n.string,n.fret=st,f
+                if self.score:
+                    pitch(n.raw,self.track,st,f)
+                else:
+                    n.raw.string,n.raw.value=st,f
+        if apply:
+            self.publish(out)
+        return dict(status='success',changes=changes,applied=apply,before=before,
+                    after=issues(self.frames,len(self.open),5,7))
+
+
+def register_positions(mcp,c):
+    @mcp.tool('get_measures')
+    def measures(track_index:int=0,start:int=0,count:int=8,source:str|None=None)->dict[str,object]:
+        """Read zero-based bars, rests, voices and offsets at 960 ticks/quarter. Supply source for GP8."""
+        p=Part(c,track_index,source)
+        if not 0<=start<p.count or count<1:
+            raise ValueError('Invalid range')
+        return dict(status='success',tuning=p.open,frames=[b.data() for b in p.frames if start<=b.measure<start+count])
+
+    @mcp.tool('find_playability_issues')
+    def check(track_index:int=0,span:int=5,jump:int=7,source:str|None=None)->dict[str,object]:
+        """Report stretches, jumps, capacity and simultaneous string conflicts."""
+        p=Part(c,track_index,source)
+        return dict(status='success',issues=issues(p.frames,len(p.open),span,jump))
+
+    @mcp.tool('suggest_fingering')
+    def suggest(track_index:int=0,strategy:Strategy='phrase_aware',apply:bool=False,
+                source:str|None=None,output_path:str|None=None)->dict[str,object]:
+        """Preview exact-pitch fingerings. Apply to legacy session or new native GP8 output_path."""
+        return Part(c,track_index,source).position(strategy,apply,output_path)

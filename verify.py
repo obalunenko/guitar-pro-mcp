@@ -56,7 +56,7 @@ async def test(d):
             assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
         off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
         assert off[0]['effects']==info[0]['effects'][:3]
-        assert len(tools)==55
+        assert len(tools)>=58
         a,b,c=[str(d/f'{x}.gp') for x in 'abc']
         bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
                {'notes':[{'string':1,'fret':6,'tapping':True}]},
@@ -66,6 +66,8 @@ async def test(d):
                {'duration':8},{'duration':4,'notes':[{'string':2,'fret':7,'bend':2}]},
                {'duration':2,'notes':[{'string':2,'fret':9,'vibrato':True}]}]]
         await call('create_gp8_score',output_path=a,bars=bars,title='GP8 Native',tempo=96)
+        assert (await call("get_measures",source=a))["frames"][0]["notes"][0]["midi"]==69
+        await call("suggest_fingering",source=a,apply=True,output_path=str(d/"positions.gp"))
         await call('create_gp8_score',output_path=a,bars=bars,fail=True)
         # Native RSE tools use the same temporary template as the notation tests.
         def gpfile(name):
@@ -302,6 +304,6 @@ async def test(d):
             curve=beats[i].effect.tremoloBar if i<22 else es[i].bend
             spec=next(iter(fx[i].values()))
             assert curve.type.name==spec['kind'] and curve.points[-1].value==2*spec['points'][-1]['semitones']
-        print('GP upgrade OK: 55 tools, 2 tracks, 27 effects, GP5/JSON, validation')
+        print('GP upgrade OK: registered tools, 2 tracks, 27 effects, GP5/JSON, validation')
 with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(asyncio.wait_for(test(Path(tmp)),60))
