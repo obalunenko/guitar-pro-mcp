@@ -8,70 +8,80 @@ from gp8_project import put
 from project_io import staged, write_project
 from rse import CHAIN, Unit, children, one, read, set_text, text, tracks
 
-# GPIF Effect IDs with a consistent number of normalized Parameters.
-COUNTS = {
-    "A01_ComboTop30": 8,
-    "A02_ComboAmericanClean": 7,
-    "A03_ComboAmericanTweed": 5,
-    "A04_ComboEddie": 7,
-    "A05_StackBritishVintage": 5,
-    "A06_StackBritishStack": 8,
-    "A07_StackRecti": 7,
-    "A08_StackModern": 7,
-    "A09_StackOverloud": 7,
-    "A10_StackClassic": 8,
-    "A11_StackAural": 13,
-    "A12_SpeakerRotary": 13,
-    "A15_LightBassLight": 6,
-    "E01_OverdriveBlues": 3,
-    "E02_OverdrivePreamp": 3,
-    "E03_OverdriveScreamer": 3,
-    "E04_OverdriveJordan": 3,
-    "E05_OverdriveBOverdrive": 5,
-    "E06_DistortionRat": 3,
-    "E07_DistortionGrunge": 4,
-    "E08_DistortionDistoPlus": 3,
-    "E09_DistortionClassic": 3,
-    "E10_DistortionMetal": 3,
-    "E12_FuzzFast": 3,
-    "E13_FuzzPi": 3,
-    "E14_FuzzBender": 3,
-    "E15_ChorusEnsemble": 3,
-    "E16_ChorusString": 2,
-    "E17_ChorusBChorus": 3,
-    "E18_FlangerMistress": 3,
-    "E19_FlangerJet": 5,
-    "E20_Phaser90": 3,
-    "E21_PhaserStone": 3,
-    "E22_VibratoVibe": 3,
-    "E23_TremoloOpto": 2,
-    "E24_TremoloBias": 2,
-    "E25_ReverbSpring": 2,
-    "E26_CompressorOrange": 2,
-    "E27_CompressorSorr": 2,
-    "E28_PitchOctaver": 3,
-    "E29_PitchWham": 3,
-    "E30_EqGEq": 8,
-    "E31_EqBEq": 8,
-    "E33_WahAutoWah": 3,
-    "E35_WahBWah": 2,
-    "E36_WahJimi": 1,
-    "E37_WahBaby": 1,
-    "E38_WahHorse": 1,
-    "E39_WahVintage": 1,
-    "M01_StudioReverbHallConcertHall": 6,
-    "M02_StudioReverbHallSmallTheater": 5,
-    "M03_StudioReverbRoomStudioA": 5,
-    "M04_StudioReverbRoomAmbience": 5,
-    "M05_StudioReverbPlatePercussive": 5,
-    "M06_DynamicAnalogDynamic": 8,
-    "M07_DynamicClassicDynamic": 3,
-    "M08_GraphicEQ10Band": 13,
-    "M11_DelayTapeDelay": 4,
-    "M12_DelayDigitalDelay": 3,
-    "M13_ModulationDigitalChorus": 4,
-    "M14_ModulationDigitalFlanger": 4
+# GP8 DSP parameter numbers in ascending order. Numeric GPIF keys stay valid.
+CONTROL_NAMES = {
+    "A01_ComboTop30": "bass treble top_cut volume time level speed depth",
+    "A02_ComboAmericanClean": "bass middle treble volume reverb speed intensity",
+    "A03_ComboAmericanTweed": "bass middle treble presence volume",
+    "A04_ComboEddie": "channel gain low mid high presence volume",
+    "A05_StackBritishVintage": "gain bass middle treble volume",
+    "A06_StackBritishStack": "channel gain bass middle treble presence volume reverb",
+    "A07_StackRecti": "channel gain bass mid treble presence master",
+    "A08_StackModern": "channel gain bass middle treble presence volume",
+    "A09_StackOverloud": "channel gain bass middle treble presence volume",
+    "A10_StackClassic": "gain ultra_lo ultra_hi bass midrange frequency treble master",
+    "A11_StackAural": "gain bass treble gain_1 freq_1 gain_2 freq_2 gain_3 freq_3 gain_4 freq_4 aural_enhancer master",
+    "A12_SpeakerRotary": "rotor_speed tube_gain room rotor_balance bass_rotor_slow_speed bass_rotor_fast_speed treble_rotor_slow_speed treble_rotor_fast_speed bass_rotor_acceleration bass_rotor_deceleration treble_rotor_acceleration treble_deceleration level",
+    "A15_LightBassLight": "gain bass mid treble presence volume",
+    "E01_OverdriveBlues": "gain tone level",
+    "E02_OverdrivePreamp": "gain tone level",
+    "E03_OverdriveScreamer": "overdrive tone level",
+    "E04_OverdriveJordan": "attack tone level",
+    "E05_OverdriveBOverdrive": "drive low mid hi level",
+    "E06_DistortionRat": "distortion filter volume",
+    "E07_DistortionGrunge": "grunge low loud high",
+    "E08_DistortionDistoPlus": "disto tone level",
+    "E09_DistortionClassic": "dist tone level",
+    "E10_DistortionMetal": "dist tone level",
+    "E12_FuzzFast": "fuzz tone volume",
+    "E13_FuzzPi": "sustain tone volume",
+    "E14_FuzzBender": "attack tone volume",
+    "E15_ChorusEnsemble": "rate depth level",
+    "E16_ChorusString": "depth level",
+    "E17_ChorusBChorus": "rate depth level",
+    "E18_FlangerMistress": "rate color range",
+    "E19_FlangerJet": "harmonics manual range speed enhance",
+    "E20_Phaser90": "speed depth level",
+    "E21_PhaserStone": "rate depth level",
+    "E22_VibratoVibe": "rate depth level",
+    "E23_TremoloOpto": "speed intensity",
+    "E24_TremoloBias": "speed intensity",
+    "E25_ReverbSpring": "rev_time level",
+    "E26_CompressorOrange": "sustain level",
+    "E27_CompressorSorr": "sustain level",
+    "E28_PitchOctaver": "oct_1 oct_2 direct_level",
+    "E29_PitchWham": "pitch_coarse pitch_fine mix",
+    "E30_EqGEq": "hz_100 hz_200 hz_400 hz_800 hz_1600 hz_3200 hz_6400 level",
+    "E31_EqBEq": "hz_50 hz_120 hz_400 hz_500 hz_800 hz_4500 hz_10000 level",
+    "E33_WahAutoWah": "depth manual mode",
+    "E35_WahBWah": "filter depth",
+    "E36_WahJimi": "filter",
+    "E37_WahBaby": "filter",
+    "E38_WahHorse": "filter",
+    "E39_WahVintage": "filter",
+    "M01_StudioReverbHallConcertHall": "dry wet time size colour predelay",
+    "M02_StudioReverbHallSmallTheater": "dry wet time size colour",
+    "M03_StudioReverbRoomStudioA": "dry wet time colour decay",
+    "M04_StudioReverbRoomAmbience": "dry wet time colour decay",
+    "M05_StudioReverbPlatePercussive": "dry wet time colour decay",
+    "M06_DynamicAnalogDynamic": "gate_threshold gate_ratio compressor_threshold compressor_ratio attack release gain limiter_threshold",
+    "M07_DynamicClassicDynamic": "gain ratio level",
+    "M08_GraphicEQ10Band": "global_range low_cut_filter input_gain hz_32 hz_63 hz_125 hz_250 hz_500 hz_1000 hz_2000 hz_4000 hz_8000 hz_16000",
+    "M11_DelayTapeDelay": "d_time regen tape level",
+    "M12_DelayDigitalDelay": "d_time regen level",
+    "M13_ModulationDigitalChorus": "speed depth colour level",
+    "M14_ModulationDigitalFlanger": "speed depth resonance level",
 }
+CONTROLS = {key: names.split() for key, names in CONTROL_NAMES.items()}
+COUNTS = {key: len(names) for key, names in CONTROLS.items()}
+CHANNELS = {
+    "A04_ComboEddie": {"clean": 0, "lead": 1},
+    "A06_StackBritishStack": {"a": 0, "b": 1},
+    "A07_StackRecti": {"clean": 0, "lead": 1},
+    "A08_StackModern": {"clean": 0, "crunch": 0.5, "lead": 1},
+    "A09_StackOverloud": {"clean": 0, "dist": 1},
+}
+
 
 Index = Annotated[int, Field(ge=0)]
 STACK = 'A06_StackBritishStack'
@@ -116,6 +126,42 @@ def parse_effect(node):
     return Effect(id=node.getAttribute('id'),
                   parameters=text(one(node, 'Parameters')).split(),
                   bypass=bool(children(node, 'Bypass') or children(node, 'ByPass')))
+
+
+def describe_effect(node):
+    effect = parse_effect(node)
+    names = CONTROLS.get(effect.id, [])
+    controls = dict(zip(names, effect.parameters)) if len(names) == len(effect.parameters) else {}
+    return dict(effect.model_dump(), controls=controls)
+
+
+def patch_controls(effect_id, values, changes):
+    names = CONTROLS.get(effect_id, [])
+    result = list(values)
+    edited = set()
+    for key, number in changes.items():
+        if key.isdecimal() and str(int(key)) == key:
+            index = int(key)
+        else:
+            if len(names) != len(values):
+                raise ValueError('Unknown parameter layout. Use a numeric index')
+            name = key.lower().strip().replace(' ', '_').replace('-', '_')
+            if effect_id in AMPLIFIERS:
+                for aliases in [('middle','mid','midrange'), ('bass','low'), ('treble','high')]:
+                    if name in aliases:
+                        name = next((alias for alias in aliases if alias in names), name)
+            if effect_id == 'M12_DelayDigitalDelay':
+                name = {'time':'d_time', 'feedback':'regen', 'mix':'level'}.get(name, name)
+            if name not in names:
+                raise ValueError(f'Unknown control {key} for {effect_id}. Use {names}')
+            index = names.index(name)
+            if name == 'channel' and number not in CHANNELS[effect_id].values():
+                raise ValueError(f'Expected channel value in {CHANNELS[effect_id]}')
+        if index >= len(values) or index in edited:
+            raise ValueError(f'Invalid or repeated parameter {key}')
+        edited.add(index)
+        result[index] = str(number)
+    return result
 
 
 def catalog(doc=None):
@@ -216,9 +262,11 @@ def sound_key(sound):
 def register_engine(mcp):
     @mcp.tool()
     def list_gp8_effects(file_path: str | None = None) -> dict:
-        """Return known RSE IDs and parameter counts, plus effects found in an optional GP8."""
+        """Return IDs, parameter counts, control names mapped to zero-based slots and channel options. Include effects in an optional GP8."""
         counts = catalog(read(file_path) if file_path else None)
-        return ok([dict(id=k, counts=sorted(v), amp=k in AMPLIFIERS)
+        return ok([dict(id=k, counts=sorted(v), amp=k in AMPLIFIERS,
+                        controls={name:i for i,name in enumerate(CONTROLS.get(k, []))},
+                        channels=CHANNELS.get(k, {}))
                    for k,v in sorted(counts.items())])
 
     @mcp.tool()
@@ -236,7 +284,7 @@ def register_engine(mcp):
                        sound=value(a,'Value')) for group in children(track,'Automations')
                   for a in children(group,'Automation') if value(a,'Type')=='Sound']
         return ok(dict(name=value(sound,'Name'), mixer=mixer, automation=events,
-                       effects=[parse_effect(e).model_dump() if e.getAttribute('id') else None
+                       effects=[describe_effect(e) if e.getAttribute('id') else None
                                 for e in items(chain)]))
 
     @mcp.tool()
@@ -251,7 +299,7 @@ def register_engine(mcp):
     def set_gp8_effect_parameters(file_path: str, output_path: str, effect_index: Index,
                                   parameters: dict[str,Unit] | None = None, bypass: bool | None = None,
                                   track_index: Index = 0, sound_index: Index = 0) -> dict:
-        """Patch a slot using decimal zero-based parameter keys and normalized 0..1 values."""
+        """Patch named controls (gain, bass, middle, treble, etc.) or numeric indexes with normalized 0..1 values. See list_gp8_effects."""
         doc, _, _, chain = select(file_path, track_index, sound_index)
         e = at(items(chain), effect_index, 'effect')
         if not parameters and bypass is None:
@@ -259,24 +307,20 @@ def register_engine(mcp):
         vals = value(e,'Parameters').split()
         if not vals:
             raise ValueError('Empty effect slot')
-        for key, v in (parameters or {}).items():
-            if not key.isdecimal() or str(int(key))!=key or int(key)>=len(vals):
-                raise ValueError(f'Invalid parameter {key}')
-            vals[int(key)] = str(v)
         if parameters:
+            vals = patch_controls(e.getAttribute('id'), vals, parameters)
             put(e,'Parameters',' '.join(vals))
         if bypass is not None:
             toggle(e,bypass)
         return save(doc, file_path, output_path)
 
     @mcp.tool()
-    def set_gp8_amp(file_path: str, output_path: str, amp_id: str = STACK,
+    def set_gp8_amp(file_path: str, output_path: str, amp_id: str | None = None,
                     parameters: list[Unit] | None = None, track_index: Index = 0,
-                    sound_index: Index = 0, effect_index: Index | None = None) -> dict:
-        """Replace an amplifier in place, or append one if absent. New non-Stack models need full values."""
+                    sound_index: Index = 0, effect_index: Index | None = None,
+                    controls: dict[str,Unit] | None = None) -> dict:
+        """Patch named controls on the current amp, e.g. controls={"gain":0.8,"middle":0.6}. Omit amp_id to keep the model. New non-Stack models require a full array."""
         doc, _, _, chain = select(file_path, track_index, sound_index)
-        if amp_id not in AMPLIFIERS:
-            raise ValueError('Choose an amp from list_gp8_effects')
         amps = [e for e in items(chain) if e.getAttribute('id') in AMPLIFIERS]
         if effect_index is not None:
             old = at(items(chain), effect_index, 'effect')
@@ -286,10 +330,25 @@ def register_engine(mcp):
             raise ValueError('Specify effect_index for multiple amplifiers')
         else:
             old = amps[0] if amps else None
+        if controls == {}:
+            raise ValueError('Supply at least one control')
+        current = old.getAttribute('id') if old is not None else None
+        if amp_id is None:
+            if controls and not current:
+                raise ValueError('No existing amplifier. Specify amp_id to add one')
+            amp_id = current if controls else STACK
+        if amp_id not in AMPLIFIERS:
+            raise ValueError('Choose an amp from list_gp8_effects')
+        if controls and parameters is None and current == amp_id:
+            vals = value(old, 'Parameters').split()
+            put(old, 'Parameters', ' '.join(patch_controls(amp_id, vals, controls)))
+            return save(doc, file_path, output_path)
         if parameters is None:
             if amp_id != STACK:
                 raise ValueError('Supply all amplifier parameters')
             parameters = dict(CHAIN)[STACK].split()
+        if controls:
+            parameters = patch_controls(amp_id, parameters, controls)
         node = build(doc, Effect(id=amp_id,parameters=parameters))
         if old is not None:
             chain.replaceChild(node,old)

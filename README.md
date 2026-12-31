@@ -45,8 +45,8 @@ Each edit takes an input `file_path` and an unused `output_path`. Use the result
 | `list_gp8_effects` | List 61 GPIF identifiers with observed parameter counts, optionally augmented from a local file. The catalog covers a subset of Guitar Pro. |
 | `get_gp8_effect_chain` | Read slots, bypass state, initial mixer and track sound events. Empty slots read as null. |
 | `set_gp8_effect_chain` | Replace up to six slots in order. Each entry has id, parameters and optional bypass. An empty array clears the chain. |
-| `set_gp8_effect_parameters` | Patch one effect by slot. Example patch for the third parameter is `{"2":0.23}`. Toggle bypass independently. |
-| `set_gp8_amp` | Replace the selected amp or append one. A06_StackBritishStack has built-in settings. Supply the complete normalized array for other models. Knob ordering is model-specific. |
+| `set_gp8_effect_parameters` | Patch one effect by control name or slot. Example patch for the third parameter is `{"2":0.23}`. Toggle bypass independently. |
+| `set_gp8_amp` | Replace the selected amp or append one. A06_StackBritishStack has built-in settings. Supply the complete normalized array for other models. Use controls to patch the current amp by name. |
 | `set_gp8_mixer` | Change volume and pan on E56 strips and update their start events. Center is 0.5. Playback state is Default, Mute or Solo. Later events are retained. |
 | `save_gp8_preset` | Write a new `preset_path` in gp8-chain-1 JSON format. Stores effect order, values and bypass. Excludes empty slots, soundbanks, automation and mixer. |
 | `load_gp8_preset` | Apply a JSON chain to an existing sound or pass `new_sound_name` to clone it with a distinct label and return its index. |
@@ -63,6 +63,24 @@ Example workflow for a two-bar project with one existing sound. Save a chain to 
 ```
 
 Full chain replacement discards previous effect-specific XML. Use a parameter patch to preserve unrelated fields. Project-specific effects require matching IDs and parameter counts in the destination or built-in catalog. MIDI export omits RSE.
+
+### Named RSE controls
+
+Use `list_gp8_effects` for the model-specific `controls` map (name to index) and discrete `channels` values. `get_gp8_effect_chain` returns normalized values by name alongside the raw array. Unknown layouts retain indexed access only. Existing positional arrays and JSON presets remain compatible.
+
+Patch the current amp in place using `set_gp8_amp`. Omit `amp_id` and the full array to preserve the model, bypass and all other settings.
+
+```json
+{
+  "file_path": "/tmp/source.gp",
+  "output_path": "/tmp/lead.gp",
+  "controls": {"gain": 0.72, "bass": 0.42, "middle": 0.63, "treble": 0.55, "presence": 0.44}
+}
+```
+
+For example, British Stack has channel, gain, bass, middle, treble, presence, volume and reverb in that order. Recti uses mid and master and has no built-in reverb slot. Amp EQ names accept mid/middle/midrange, bass/low and treble/high where present. Select Modern's crunch channel with `"channel": 0.5`.
+
+Use `set_gp8_effect_parameters` for any individual slot. For Digital Delay the patch `"parameters":{"time":0.25,"feedback":0.3,"mix":0.15}` corresponds to d_time, regen and level. All values are normalized, including time. EQ bands use keys like `hz_1600`. Names are case-insensitive. Address each parameter only once per call.
 
 ## Optional GP7 and GP8 MIDI export
 
