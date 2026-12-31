@@ -2,12 +2,45 @@
 
 This fork of [wegitor/guitar-pro-mcp](https://github.com/wegitor/guitar-pro-mcp) adds native Guitar Pro 8 score editing and RSE effects alongside the PyGuitarPro tools. The server works with files on disk. It does not control playback or update an open Guitar Pro window.
 
+## Install in Codex with Task
+
+On macOS or Linux, install Task v3, Python 3.10+, Git, tar, uv, Node.js 20+
+with npm, and the Codex CLI. Run these commands from a trusted checkout.
+
+```sh
+task install
+task status
+```
+
+Restart Codex after registration to load the new tools. The installer uses the
+committed HEAD, ignores uncommitted edits, and keeps the working tree intact.
+It builds a fresh Python 3.12 environment with music21, installs alphaTab from
+the npm lockfile, and runs the unit and integration suites before switching the
+`guitar-pro` entry. Other Codex servers are unchanged.
+
+- `task update` fetches the latest develop commit from origin and installs it
+  without checking out or pulling into your working branch.
+- `task rollback` swaps the active and previous registrations without downloading
+  packages. Keep the previous checkout or release directory for rollback.
+- `task test` runs the same checks in your checkout using its existing .venv
+  and src/gp_backend/node_modules. Install requirements-analysis.txt first.
+- `task status` shows the registered command and installed revision.
+
+Releases live under `~/.local/share/guitar-pro-mcp` by default. Override with
+`GP_MCP_HOME` for a separate release directory. To isolate Codex settings too,
+set `CODEX_HOME` to a separate Codex profile. Older releases stay on disk.
+The installer copies the registered GP8 template or falls back to the checkout's
+`src/template.gp`. Set `GP8_TEMPLATE` to override it. Installation without a
+template still supports existing files. Custom settings such as tool allowlists
+and additional environment variables stop automatic replacement.
+
 ## Run from a checkout
 
 Use Python 3.12 and uv. From the repository root run the following commands.
 
 ```sh
 uv sync --python 3.12
+npm ci --prefix src/gp_backend --ignore-scripts --no-fund --no-audit
 uv run python verify.py
 uv run python -m unittest discover -s tests
 uv run python guitar_pro_stdio.py
