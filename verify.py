@@ -68,6 +68,13 @@ async def test(d):
         await call('create_gp8_score',output_path=a,bars=bars,title='GP8 Native',tempo=96)
         assert (await call("get_measures",source=a))["frames"][0]["notes"][0]["midi"]==69
         await call("suggest_fingering",source=a,apply=True,output_path=str(d/"positions.gp"))
+        tuned=str(d/"seven.gp")
+        await call("retune_track",source=a,fail=True,apply=True,output_path=tuned,tuning_high_first=[64,59,55,50,45,40])
+        plain=str(d/"plain.gp")
+        await call("create_gp8_score",output_path=plain,bars=[[dict(duration=1,notes=[dict(string=1,fret=5)])]])
+        await call("retune_track",source=plain,apply=True,output_path=tuned,tuning_high_first=[63,58,54,49,44,39,34])
+        ret=await call("get_measures",source=tuned)
+        assert len(ret["tuning"])==7 and ret["frames"][0]["notes"][0]["midi"]==69
         await call('create_gp8_score',output_path=a,bars=bars,fail=True)
         # Native RSE tools use the same temporary template as the notation tests.
         def gpfile(name):
