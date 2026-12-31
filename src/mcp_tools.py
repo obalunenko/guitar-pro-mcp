@@ -1,3 +1,4 @@
+from project_io import register_exports
 from gp8 import register_gp8
 from pathlib import Path
 from rse import register_rse
@@ -88,6 +89,7 @@ def setup_mcp_tools(mcp: MCPServer, controller) -> None:
     register(mcp, controller)
     register_rse(mcp)
     register_gp8(mcp)
+    register_exports(mcp)
 
     @mcp.tool("add_gp_note")
     def add_gp_note(ctx: Context, track_index: int, measure_index: int, string: int, fret: int,
