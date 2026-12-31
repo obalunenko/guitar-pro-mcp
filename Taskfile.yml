@@ -1,0 +1,26 @@
+version: '3'
+
+tasks:
+  default:
+    cmds:
+      - task --list
+  install:
+    desc: Install the checked-out commit and register guitar-pro in Codex
+    cmds:
+      - python3 scripts/install.py install
+  update:
+    desc: Fetch and install origin/develop without switching the checkout
+    cmds:
+      - python3 scripts/install.py update
+  rollback:
+    desc: Switch Codex back to the previous installation
+    cmds:
+      - python3 scripts/install.py rollback
+  status:
+    desc: Show the active Codex entry and release
+    cmds:
+      - python3 scripts/install.py status
+  test:
+    desc: Run unit, stdio and alphaTab integration tests in the checkout
+    cmds:
+      - python3 scripts/install.py test
