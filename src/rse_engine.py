@@ -454,3 +454,28 @@ def register_engine(mcp):
                     group.insertBefore(event,a)
                     break
         return save(doc,file_path,output_path)
+
+    @mcp.tool()
+    def import_gp8_effects(file_path:str, donor_paths:list[str],output_path:str|None=None,
+                           track_index:Index=0,sound_index:Index=0,
+                           selection:list[int]|None=None)->dict:
+        """Discover additional effects from GP8 sound libraries. Optionally append selected slots including original XML."""
+        doc,_,_,chain=select(file_path,track_index,sound_index)
+        rows=[]
+        slots=[]
+        if not 1<=len(donor_paths)<=12:
+            raise ValueError('Supply one to twelve GP8 files')
+        for path in donor_paths:
+            source=read(path)
+            for group in source.getElementsByTagName('EffectChain'):
+                for effect in items(group):
+                    if effect.getAttribute('id') and children(effect,'Parameters'):
+                        rows.append(dict(index=len(slots),source=path,**describe_effect(effect)))
+                        slots.append(doc.importNode(effect,True))
+        if selection is not None:
+            if not output_path or not selection or len(items(chain))+len(selection)>6:
+                raise ValueError('Choose effects fitting the six slots and a new output path')
+            for i in selection:
+                chain.appendChild(at(slots,i,'donor slot').cloneNode(True))
+            save(doc,file_path,output_path)
+        return ok(rows)

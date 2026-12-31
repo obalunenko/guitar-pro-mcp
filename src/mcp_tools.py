@@ -1,3 +1,6 @@
+from formats import register_formats
+from practice import register_practice
+from score_ops import register_score_ops
 from harmony import register_harmony
 from interchange import register_xml
 from arrange import register_arrange
@@ -102,6 +105,9 @@ def setup_mcp_tools(mcp: MCPServer, controller) -> None:
     register_arrange(mcp,controller)
     register_xml(mcp,controller)
     register_harmony(mcp,controller)
+    register_score_ops(mcp)
+    register_practice(mcp,controller)
+    register_formats(mcp,controller)
 
     @mcp.tool("add_gp_note")
     def add_gp_note(ctx: Context, track_index: int, measure_index: int, string: int, fret: int,

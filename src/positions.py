@@ -3,7 +3,7 @@ from copy import deepcopy
 from fractions import Fraction
 from typing import Literal
 from editor import track_at
-from gp8 import Score, VALUES, tuning, pitch, props, value, children, one
+from gp8 import capo, Score, VALUES, tuning, pitch, props, value, children, one
 from fretboard import Frame, Hit, Strategy, solve, issues
 
 
@@ -31,8 +31,7 @@ class Part:
             self.count=len(s.bars)
             self.staff=one(one(t,'Staves'),'Staff')
             p=props(self.staff)
-            if any(int(value(p[k],'Fret','0')) for k in ('CapoFret','PartialCapoFret') if k in p):
-                raise ValueError('Remove capo before refingering')
+            self.capo=capo(t)
             self.limit=int(value(p['FretCount'],'Number','24')) if 'FretCount' in p else 24
             for mi in range(self.count):
                 bar=s.bar(index,mi,True)
@@ -50,7 +49,7 @@ class Part:
                             st=len(self.open)-int(value(p['String'],'String'))
                             f=int(value(p['Fret'],'Fret'))
                             tied=any(x.getAttribute('destination')=='true' for x in children(n,'Tie'))
-                            ns.append(Hit(st,f,self.open[st-1]+f,n,tied,
+                            ns.append(Hit(st,f,self.open[st-1]+f+self.capo,n,tied,
                                 bool(children(n,'Trill') or {'Harmonic','HarmonicType','Slide'} & p.keys())))
                         length=rhythm(s,b)
                         self.frames.append(Frame(mi,vi,bi,start,length,ns,b))
@@ -59,8 +58,9 @@ class Part:
             self.score=None
             self.song=deepcopy(c.current_song)
             self.track=t=track_at(self.song,index)
-            if t.offset or t.isPercussionTrack:
-                raise ValueError('Expected fretted track without capo')
+            self.capo=t.offset
+            if t.isPercussionTrack:
+                raise ValueError('Expected fretted track')
             self.open=[x.value for x in t.strings]
             self.limit=t.fretCount
             self.count=len(t.measures)
@@ -68,7 +68,7 @@ class Part:
                 for vi,v in enumerate(m.voices):
                     start=0
                     for bi,b in enumerate(v.beats):
-                        ns=[Hit(n.string,n.value,self.open[n.string-1]+n.value,n,n.type.name=='tie',
+                        ns=[Hit(n.string,n.value,self.open[n.string-1]+n.value+self.capo,n,n.type.name=='tie',
                                 bool(n.effect.harmonic or n.effect.trill or n.effect.slides or n.effect.grace))
                             for n in b.notes]
                         self.frames.append(Frame(mi,vi,bi,start,b.duration.time,ns,b))
@@ -92,14 +92,14 @@ class Part:
         changes=[]
         for b in self.frames:
             for n in b.notes:
-                base=self.open[n.string-1]
+                base=self.open[n.string-1]+self.capo
                 midi=base+n.fret
-                if not 0<=n.fret<=self.limit or not 0<=midi<=127:
+                if not 0<=n.fret<=self.limit-self.capo or not 0<=midi<=127:
                     raise ValueError(f'Fret or pitch outside range in measure {b.measure}')
                 if self.score:
                     if children(n.raw,'Trill'):
-                        fret=int(value(n.raw,'Trill'))-old[n.string-1]
-                        if not 0<=fret<=self.limit or base+fret>127:
+                        fret=int(value(n.raw,'Trill'))-old[n.string-1]-self.capo
+                        if not 0<=fret<=self.limit-self.capo or base+fret>127:
                             raise ValueError('Trill outside range')
                         put(n.raw,'Trill',base+fret)
                     pitch(n.raw,self.track,n.string,n.fret)
@@ -116,7 +116,7 @@ class Part:
 
     def position(self,strategy,apply,out):
         before=issues(self.frames,len(self.open),5,7)
-        path=solve(self.frames,self.open,self.limit,strategy)
+        path=solve(self.frames,[x+self.capo for x in self.open],self.limit-self.capo,strategy)
         changes=[]
         for b,shape in zip((b for b in self.frames if b.notes),path):
             for n,(st,f) in zip(b.notes,shape):
@@ -141,7 +141,7 @@ def register_positions(mcp,c):
         p=Part(c,track_index,source)
         if not 0<=start<p.count or count<1:
             raise ValueError('Invalid range')
-        return dict(status='success',tuning=p.open,frames=[b.data() for b in p.frames if start<=b.measure<start+count])
+        return dict(status='success',tuning=p.open,capo=p.capo,frames=[b.data() for b in p.frames if start<=b.measure<start+count])
 
     @mcp.tool('find_playability_issues')
     def check(track_index:int=0,span:int=5,jump:int=7,source:str|None=None)->dict[str,object]:

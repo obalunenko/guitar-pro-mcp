@@ -34,7 +34,8 @@ def copy_bars(p,dest,start,count,at,repeats):
         raise ValueError('Provide sufficient destination measures')
     if p.score:
         s=p.score
-        if tuning(s.ts[dest])!=p.open:
+        from gp8 import capo
+        if tuning(s.ts[dest])!=p.open or capo(s.ts[dest])!=p.capo:
             raise ValueError('Different tunings')
         saved=[s.bar(p.index,i) for i in range(start,start+count)]
         for j in range(count*repeats):

@@ -56,7 +56,7 @@ async def test(d):
             assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
         off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
         assert off[0]['effects']==info[0]['effects'][:3]
-        assert len(tools)==65
+        assert len(tools)==73
         a,b,c=[str(d/f'{x}.gp') for x in 'abc']
         bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
                {'notes':[{'string':1,'fret':6,'tapping':True}]},
@@ -68,6 +68,40 @@ async def test(d):
         await call('create_gp8_score',output_path=a,bars=bars,title='GP8 Native',tempo=96)
         assert (await call("get_measures",source=a))["frames"][0]["notes"][0]["midi"]==69
         await call("suggest_fingering",source=a,apply=True,output_path=str(d/"positions.gp"))
+        mult=str(d/"poly.gp")
+        await call("write_gp8_bars",file_path=a,output_path=mult,voice=1,bars=[[dict(duration=1,notes=[dict(string=6,fret=0)])]])
+        merged=str(d/"merged.gp")
+        await call("edit_gp8_timeline",file_path=mult,output_path=merged,action="merge_voices")
+        assert len((await call("get_measures",source=merged))["frames"][1]["notes"])==2
+        marked=str(d/"marked.gp")
+        await call("practice_track",source=a,action="annotate",output_path=marked)
+        assert (await call("read_gp8_score",file_path=marked))["beats"][0]["pick"]=="Down"
+        capo=str(d/"capo.gp")
+        await call("set_capo",source=a,output_path=capo,fret=2)
+        assert (await call("get_measures",source=capo))["frames"][0]["notes"][0]["midi"]==71
+        assert (await call("score_versions",action="compare",file_path=a,other_path=capo))["diff"]
+        await call("practice_track",source=a,action="exercise",count=1,repeats=3,output_path=str(d/"loop.gp"))
+        if os.getenv("TEST_ALPHATAB"):
+            converted=str(d/"convert.gp")
+            await call("convert_to_gp8",file_path=a,output_path=converted)
+            assert (await call("get_gp8_project",file_path=converted))["bars"][1]["time"]=="4/4"
+        ins=str(d/"insert.gp")
+        await call("edit_gp8_timeline",file_path=a,output_path=ins,action="insert",index=1,count=2)
+        assert (await call("get_measures",source=ins,count=4))["frames"][-1]["measure"]==3
+        restored=str(d/"restore.gp")
+        await call("edit_gp8_timeline",file_path=ins,output_path=restored,action="delete",index=1,count=2)
+        assert (await call("get_measures",source=a))==(await call("get_measures",source=restored))
+        imported=str(d/"donor.gp")
+        await call("edit_gp8_timeline",file_path=restored,output_path=imported,action="import_track",donor=a)
+        assert (await call("get_measures",source=imported,track_index=1))==(await call("get_measures",source=a))
+        multi_xml=str(d/"multi.musicxml")
+        await call("export_musicxml",source=imported,track_indices=[0,1],output_path=multi_xml)
+        await call("import_musicxml",file_path=multi_xml,part_indices=[0,1])
+        assert (await call("get_song_info"))["track_count"]==2
+        await call("save_guitar_pro",file_path=str(d/"multi.gp5"))
+        automation=str(d/"automation.gp")
+        await call("automate_gp8_mix",file_path=a,output_path=automation,points=[dict(bar=0,position=.5,tempo=132,pan=.7,volume=.6)])
+        assert (await call("get_gp8_project",file_path=automation))["tempos"][-1]["value"]=="132 2"
         split=str(d/"split.gp")
         await call("arrange_track",action="split",source=a,output_path=split)
         assert (await call("get_measures",source=split,track_index=1))["frames"][0]["notes"][0]["midi"]==69
@@ -125,6 +159,8 @@ async def test(d):
             await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=invalid,fail=True)
             assert not Path(gpfile('chain')).exists()
         await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=chain)
+        slots=await call("import_gp8_effects",file_path=a,donor_paths=[gpfile("chain")])
+        assert slots[0]["id"]==chain[0]["id"]
         await call('set_gp8_amp',file_path=gpfile('chain'),output_path=gpfile('amp'),
                    amp_id='A07_StackRecti',parameters=[.6,.5,.5,.5,.5,.5,.5])
         assert ids['A06_StackBritishStack']['controls']['gain']==1
@@ -361,6 +397,6 @@ async def test(d):
             assert native['bars'][0]['beats']==['C','F','G','C']
             assert native['bars'][0]['chord'] is None
             print('music21 GP5/GP8 OK')
-        print('GP upgrade OK: 65 tools, 2 tracks, 27 effects, GP5/JSON, validation')
+        print('GP upgrade OK: 73 tools, 2 tracks, 27 effects, GP5/JSON, validation')
 with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(asyncio.wait_for(test(Path(tmp)),60))
