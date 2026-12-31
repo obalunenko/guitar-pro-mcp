@@ -4,7 +4,7 @@ from pathlib import Path
 from project_io import write_project, audio_features
 from fractions import Fraction
 from typing import Literal
-from pydantic import Field
+from pydantic import Field, model_validator
 from editor import Strict
 from rse import read, one, children, text, set_text, tracks, SCORE
 
@@ -76,53 +76,119 @@ def pitch(n,t,string,fret):
         add(q,'Octave',num//12)
 
 
+class Curve8(Strict):
+    """Semitone curve with a middle plateau. Offsets are percentages."""
+    start: float = Field(0,ge=-24,le=24)
+    middle: float = Field(ge=-24,le=24)
+    end: float = Field(0,ge=-24,le=24)
+    offset1: int = Field(50,ge=0,le=100)
+    offset2: int = Field(50,ge=0,le=100)
+
+    def attributes(self):
+        if self.offset1>self.offset2:
+            raise ValueError('Reversed curve offsets')
+        return dict(originValue=self.start*50, middleValue=self.middle*50,
+                    destinationValue=self.end*50, originOffset=0,
+                    middleOffset1=self.offset1, middleOffset2=self.offset2, destinationOffset=100)
+
+
+class Tuplet8(Strict):
+    num: int = Field(ge=2,le=32)
+    den: int = Field(ge=1,le=32)
+
+
+SLIDES = {'shift':1,'legato':2,'out_down':4,'out_up':8,
+          'into_below':16,'into_above':32,'pick_down':64,'pick_up':128}
+
+
 class Note8(Strict):
     string:int=Field(ge=1,le=12,description='1 = highest string')
     fret:int=Field(ge=0,le=36)
     palm_mute:bool=False
     tapping:bool=False
     dead:bool=False
-    vibrato:bool=False
+    vibrato:bool|Literal['Slight','Wide']=False
+    tie:Literal['start','continue','end']|None=None
+    trill_fret:int|None=Field(None,ge=0,le=36)
+    bend_curve:Curve8|None=None
     legato:bool=False
     ghost:bool=False
     accent:bool=False
     staccato:bool=False
     let_ring:bool=False
-    slide:Literal['shift','legato']|None=None
+    slide:Literal['shift','legato','out_down','out_up','into_below','into_above','pick_down','pick_up']|None=None
     harmonic:Literal['Natural','Artificial','Pinch','Tap','Semi']|None=None
     harmonic_interval:float|None=Field(None,ge=0,le=36)
     bend:float|None=Field(None,ge=0,le=12,description='Rise in semitones')
     def build(self,n,t):
         add(n,'InstrumentArticulation',0)
-        if self.vibrato: add(n,'Vibrato','Slight')
+        if self.vibrato: add(n,'Vibrato','Slight' if self.vibrato is True else self.vibrato)
+        if self.tie:
+            add(n,'Tie',origin=str(self.tie!='end').lower(),destination=str(self.tie!='start').lower())
         if self.let_ring: add(n,'LetRing')
         if self.ghost: add(n,'AntiAccent','Normal')
         if self.accent or self.staccato: add(n,'Accent',8*self.accent+self.staccato)
         add(n,'Properties')
         pitch(n,t,self.string,self.fret)
+        if self.trill_fret is not None:
+            staff=one(one(t,'Staves'),'Staff')
+            limit=int(value(props(staff)['FretCount'],'Number','24')) if 'FretCount' in props(staff) else 24
+            tr=tuning(t)[self.string-1]+self.trill_fret
+            if self.trill_fret==self.fret or self.trill_fret>limit or tr>127:
+                raise ValueError('Invalid trill target')
+            add(n,'Trill',tr)
         for flag,name in [(self.palm_mute,'PalmMuted'),(self.tapping,'Tapped'),
                           (self.dead,'Muted'),(self.legato,'HopoOrigin')]:
             if flag: prop(n,name)
-        if self.slide: prop(n,'Slide','Flags',1 if self.slide=='shift' else 2)
+        if self.slide: prop(n,'Slide','Flags',SLIDES[self.slide])
         if self.harmonic:
             prop(n,'Harmonic')
             interval=self.harmonic_interval
             if interval is None: interval=self.fret if self.harmonic=='Natural' else 12
             prop(n,'HarmonicFret','HFret',interval)
             prop(n,'HarmonicType','HType',self.harmonic)
+        curve=self.bend_curve
         if self.bend is not None:
+            if curve: raise ValueError('Choose bend or bend_curve')
+            curve=Curve8(middle=self.bend/2,end=self.bend)
+        if curve:
+            if min(curve.start,curve.middle,curve.end)<0 or max(curve.start,curve.middle,curve.end)>12:
+                raise ValueError('Bend values must be in 0..12 semitones')
             prop(n,'Bended')
-            for k,v in dict(OriginValue=0,OriginOffset=0,MiddleOffset1=50,MiddleOffset2=50,
-                            MiddleValue=self.bend*25,DestinationOffset=100,DestinationValue=self.bend*50).items():
-                prop(n,'Bend'+k,'Float',v)
+            for k,v in curve.attributes().items():
+                prop(n,'Bend'+k[0].upper()+k[1:],'Float',v)
 
 
 class Beat8(Strict):
+    tuplet:Tuplet8|None=None
+    grace:Literal['BeforeBeat','OnBeat']|None=None
+    whammy:Curve8|None=None
+    pick:Literal['Up','Down']|None=None
+    brush:Literal['Up','Down']|None=None
+    tremolo_picking:Literal[8,16,32]|None=None
     duration:Literal[1,2,4,8,16,32,64]=4
     dotted:bool=False
     notes:list[Note8]=Field(default_factory=list,max_length=12,description='Empty = rest. Multiple notes = chord')
     dip:float|None=Field(None,ge=-24,le=24,description='Whammy excursion in semitones, then return to pitch')
     dynamic:Literal['PPP','PP','P','MP','MF','F','FF','FFF']='F'
+
+
+    @model_validator(mode='after')
+    def techniques(self):
+        if not self.notes and (self.grace or self.whammy or self.dip is not None or self.pick or self.brush or self.tremolo_picking):
+            raise ValueError('Playing technique on a rest')
+        if self.grace and (self.tuplet or self.dotted):
+            raise ValueError('Grace beats must be undotted and outside tuplets')
+        if self.brush and len(self.notes)<2:
+            raise ValueError('Brush requires a chord')
+        if self.dip is not None and self.whammy:
+            raise ValueError('Choose dip or whammy')
+        return self
+
+    def length(self):
+        if self.grace: return Fraction(0)
+        duration=Fraction(3 if self.dotted else 2,2*self.duration)
+        return duration*Fraction(self.tuplet.den,self.tuplet.num) if self.tuplet else duration
 
 
 class Change(Strict):
@@ -196,8 +262,14 @@ class Score:
                             fret=int(value(p['Fret'],'Fret')),midi=int(value(p['Midi'],'Number')) if 'Midi' in p else None,
                             effects={k:text(v).strip() or ''.join(text(c) for c in v.childNodes if c.nodeType==1) or True
                                      for k,v in p.items() if k not in ('Midi','Fret','String','ConcertPitch','TransposedPitch')},
+                            tie=dict(one(n,'Tie').attributes.items()) if children(n,'Tie') else None,
                             marks={v.tagName:text(v) or True for v in n.childNodes if v.nodeType==1 and v.tagName not in ('Properties','InstrumentArticulation')}))
-                    result.append(dict(measure=mi,voice=vi,beat=bi,time=value(self.bars[mi],'Time'),duration=value(r,'NoteValue'),
+                    bp=props(b)
+                    result.append(dict(
+                        tuplet=dict(one(r,'PrimaryTuplet').attributes.items()) if children(r,'PrimaryTuplet') else None,
+                        pick=value(bp['PickStroke'],'Direction') if 'PickStroke' in bp else None,
+                        brush=value(bp['Brush'],'Direction') if 'Brush' in bp else None,
+                        tremolo=value(b,'Tremolo'),measure=mi,voice=vi,beat=bi,time=value(self.bars[mi],'Time'),duration=value(r,'NoteValue'),
                         dots=int(one(r,'AugmentationDot').getAttribute('count') or 1) if children(r,'AugmentationDot') else 0,
                         whammy=dict(one(b,'Whammy').attributes.items()) if children(b,'Whammy') else None,
                         grace=value(b,'GraceNotes'),dynamic=value(b,'Dynamic'),notes=notes))
@@ -216,6 +288,7 @@ class Score:
         if dest!=x.string and dest in strings: raise ValueError('String occupied')
         n=self.ref(b,'Notes','Note',strings.index(x.string),True)
         if children(n,'Tie'): raise ValueError('Edit tied notes as a whole voice')
+        if children(n,'Trill'): raise ValueError('Rewrite trill and target together')
         pitch(n,t,dest,x.fret)
         if value(props(n).get('HarmonicType',n),'HType')=='Natural':
             prop(n,'HarmonicFret','HFret',x.fret)
@@ -223,7 +296,8 @@ class Score:
     def replace(self,ti,mi,vi,beats,clone=True):
         bar=self.bar(ti,mi,clone)
         meter=Fraction(value(self.bars[mi],'Time'))
-        length=sum(Fraction(3 if x.dotted else 2,2*x.duration) for x in beats)
+        if beats and beats[-1].grace: raise ValueError('Grace beat needs a following principal beat')
+        length=sum(x.length() for x in beats)
         if length!=meter: raise ValueError(f'Measure {mi}: expected {meter}, got {length}')
         ids=value(bar,'Voices').split()
         v,ids[vi]=self.new('Voice')
@@ -236,8 +310,12 @@ class Score:
             add(b,'Dynamic',x.dynamic)
             r,rid=self.new('Rhythm')
             add(r,'NoteValue',VALUES[x.duration])
+            if x.tuplet: add(r,'PrimaryTuplet',num=x.tuplet.num,den=x.tuplet.den)
             if x.dotted: add(r,'AugmentationDot',count=1)
             add(b,'Rhythm',ref=rid)
+            if x.grace: add(b,'GraceNotes',x.grace)
+            if x.tremolo_picking: add(b,'Tremolo',f'1/{x.tremolo_picking//4}')
+            if x.whammy: add(b,'Whammy',**x.whammy.attributes())
             if x.dip is not None:
                 if not x.notes: raise ValueError('Whammy requires a note')
                 add(b,'Whammy',originValue=0,middleValue=x.dip*50,destinationValue=0,
@@ -249,7 +327,36 @@ class Score:
                 notes.append(i)
             if notes: add(b,'Notes',' '.join(notes))
             add(b,'Properties')
+            if x.pick: prop(b,'PickStroke','Direction',x.pick)
+            if x.brush: prop(b,'Brush','Direction',x.brush)
         add(v,'Beats',' '.join(bids))
+
+    def validate_ties(self,ti,vi):
+        pending={}
+        for mi in range(len(self.bars)):
+            bar=self.bar(ti,mi)
+            vids=value(bar,'Voices').split()
+            if vi>=len(vids) or vids[vi]=='-1':
+                if pending: raise ValueError('Tie crosses an empty measure')
+                continue
+            voice=self.table['Voice'][vids[vi]]
+            for bid in value(voice,'Beats').split():
+                beat=self.table['Beat'][bid]
+                origins={}
+                destinations={}
+                for nid in value(beat,'Notes').split():
+                    note=self.table['Note'][nid]
+                    if not children(note,'Tie'): continue
+                    tie=one(note,'Tie')
+                    p=props(note)
+                    string=value(p['String'],'String')
+                    fret=value(p['Fret'],'Fret')
+                    if tie.getAttribute('origin')=='true': origins[string]=fret
+                    if tie.getAttribute('destination')=='true': destinations[string]=fret
+                if pending!=destinations:
+                    raise ValueError(f'Unmatched tie in measure {mi}. Match string and fret on adjacent beats')
+                pending=origins
+        if pending: raise ValueError('Tie has no destination')
 
     def save(self,dst):
         target=Path(dst)
@@ -286,6 +393,7 @@ def register_gp8(mcp):
         if features and not allow_lossy:
             raise ValueError(f"Check {features} before replacing beats. Retry with allow_lossy=true")
         for i,beats in enumerate(bars,start): s.replace(track_index,i,voice,beats)
+        s.validate_ties(track_index,voice)
         return s.save(output_path)
 
     @mcp.tool()
@@ -335,4 +443,5 @@ def register_gp8(mcp):
             add(b,'Clef','G2')
             add(b,'Voices','-1 -1 -1 -1')
             s.replace(0,mi,0,beats,clone=False)
+        s.validate_ties(0,0)
         return s.save(output_path)

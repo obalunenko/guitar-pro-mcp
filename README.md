@@ -62,6 +62,15 @@ Use `get_gp8_project` to inspect track IDs, metadata, sections, time signatures 
 
 New parts inherit an existing single-staff guitar's sound and tuning. They start with empty bars. Use `write_gp8_bars` to fill them. Existing custom print views are preserved without generating additional part layouts. A track edit can also specify `transpose` in semitones or `tuning_high_first` with the original string count. Retuning keeps frets and updates pitches. Capos, trills, harmonics and out-of-range pitches may prevent these edits. Time changes such as `"time":[3,4]` affect a single empty measure. Tempo events are set at the start of the given measure. Use an empty section name to remove a marker.
 
+## GP8 guitar techniques
+
+Both `create_gp8_score` and `write_gp8_bars` take arrays of complete measures. Notes on a beat can use all five harmonic types, palm mute, tapping, legato, dead notes, ghost notes, accents, staccato, let-ring and vibrato (`true`, `Slight` or `Wide`). Specify `trill_fret` on the same string. Slide values are `shift`, `legato`, `into_below`, `into_above`, `out_down`, `out_up`, `pick_down`, `pick_up`.
+
+- `tie` takes `start`, `continue` or `end`. Write both ends together on consecutive beats with the same string and fret, including across bar lines.
+- `bend_curve` on a note and `whammy` on a beat take start, middle and end pitch offsets in semitones. Middle plateau positions `offset1` and `offset2` are percentages (default 50). Use `{"start":2,"middle":2,"end":0}` for pre-bend release or `{"middle":-3,"end":-6}` for a dive. Simple `bend` and `dip` remain available.
+- Beat fields include `pick` or chord `brush` (`Up` or `Down`), `tremolo_picking` (8, 16 or 32), and `grace` (`BeforeBeat` or `OnBeat`). Grace notes precede a principal beat and add no metrical duration.
+- Set `"tuplet":{"num":3,"den":2}` on each of three triplet beats. Metrical lengths use exact fractions. A brush denotes a strummed chord. Write picked arpeggios as individual beats.
+
 ## Legacy projects
 
 Use `load_guitar_pro` and `save_guitar_pro` with .gp3, .gp4 or .gp5 files. The session keeps one active score. Use `add_gp_notes` for an atomic batch and `set_gp_tuning` for string pitches. JSON uses the gp-score-1 schema. MIDI export includes tempo changes. Check playback and articulations separately.
