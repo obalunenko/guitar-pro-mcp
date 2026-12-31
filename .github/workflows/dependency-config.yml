@@ -1,0 +1,26 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/dependabot.yml', '.github/workflows/dependency-config.yml']
+  push:
+    branches: [main]
+    paths: ['.github/dependabot.yml', '.github/workflows/dependency-config.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check update targets and schedule
+        run: |
+          ruby -ryaml -e '
+            config = YAML.safe_load_file(".github/dependabot.yml")
+            abort unless config["version"] == 2
+            updates = config.fetch("updates")
+            abort unless updates.map { |x| x["package-ecosystem"] }.sort == %w[github-actions npm pip]
+            abort unless updates.all? { |x| x["target-branch"] == "develop" && x.dig("schedule", "interval") == "weekly" }
+          '
