@@ -111,6 +111,9 @@ class TrackOperationsController(GuitarProMixin):
         if name is not None:
             track.name = name
         if instrument is not None:
+            if track.channel.instrument != instrument:
+                track.useRSE = False
+                track.rse = type(track.rse)()
             track.channel.instrument = instrument
         if volume is not None:
             track.channel.volume = volume

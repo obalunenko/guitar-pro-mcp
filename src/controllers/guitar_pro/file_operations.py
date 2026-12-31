@@ -1,6 +1,9 @@
 from guitarpro import parse, write
 from .base_controller import GuitarProMixin
 import logging
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +47,23 @@ class FileOperationsController(GuitarProMixin):
     def save_file(self, file_path: str) -> None:
         """Save the current song to a Guitar Pro file."""
         self._ensure_song_loaded()
-        write(self.current_song, file_path)
+        target = Path(file_path)
+        for ti, track in enumerate(self.current_song.tracks):
+            for mi, measure in enumerate(track.measures):
+                for voice in measure.voices:
+                    for beat in voice.beats:
+                        strings = [note.string for note in beat.notes]
+                        if len(set(strings)) != len(strings) or any(
+                            not 1 <= i <= len(track.strings) for i in strings
+                        ):
+                            raise ValueError(f"Invalid or duplicate string at track {ti}, measure {mi}")
+        with TemporaryDirectory(dir=target.parent) as folder:
+            temp = Path(folder) / target.name
+            write(self.current_song, str(temp))
+            parsed = parse(str(temp))
+            if len(parsed.tracks) != len(self.current_song.tracks):
+                raise ValueError("Track count changed during serialization")
+            os.replace(temp, target)
             
     def export_to_midi(self, file_path: str) -> bool:
         """
