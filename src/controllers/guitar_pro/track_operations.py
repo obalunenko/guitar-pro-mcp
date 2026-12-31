@@ -1,7 +1,7 @@
+import guitarpro as gp
 from typing import Dict, List, Any
 from .base_controller import GuitarProMixin
-import guitarpro as gp
-from guitarpro.models import Song, Track, Measure, Voice
+from guitarpro.models import Song, Track, Measure, Voice, BeatStatus, NoteType
 import logging
 
 logger = logging.getLogger(__name__)
@@ -93,44 +93,30 @@ class TrackOperationsController(GuitarProMixin):
             bool: True if successful, False otherwise
         """
         if self.current_song is None:
-            print("No song loaded")
+            logger.warning("No song loaded")
             return False
             
         if track_index < 0 or track_index >= len(self.current_song.tracks):
-            print(f"Invalid track index: {track_index}")
+            logger.warning(f"Invalid track index: {track_index}")
             return False
             
-        try:
-            track = self.current_song.tracks[track_index]
-            
-            if name is not None:
-                track.name = name
-                
-            if instrument is not None:
-                if 0 <= instrument <= 127:
-                    track.channel.instrument = instrument
-                else:
-                    print("Instrument must be between 0 and 127")
-                    return False
-                    
-            if volume is not None:
-                if 0 <= volume <= 100:
-                    track.channel.volume = volume
-                else:
-                    print("Volume must be between 0 and 100")
-                    return False
-                    
-            if pan is not None:
-                if -64 <= pan <= 63:
-                    track.channel.balance = pan
-                else:
-                    print("Pan must be between -64 and 63")
-                    return False
-                    
-            return True
-        except Exception as e:
-            print(f"Error setting track properties: {e}")
+        if instrument is not None and not 0 <= instrument <= 127:
             return False
+        if volume is not None and not 0 <= volume <= 100:
+            return False
+        if pan is not None and not -64 <= pan <= 63:
+            return False
+
+        track = self.current_song.tracks[track_index]
+        if name is not None:
+            track.name = name
+        if instrument is not None:
+            track.channel.instrument = instrument
+        if volume is not None:
+            track.channel.volume = volume
+        if pan is not None:
+            track.channel.balance = pan + 64
+        return True
             
     def transpose_track(self, track_index: int, semitones: int) -> bool:
         """
@@ -144,11 +130,11 @@ class TrackOperationsController(GuitarProMixin):
             bool: True if successful, False otherwise
         """
         if self.current_song is None:
-            print("No song loaded")
+            logger.warning("No song loaded")
             return False
             
         if track_index < 0 or track_index >= len(self.current_song.tracks):
-            print(f"Invalid track index: {track_index}")
+            logger.warning(f"Invalid track index: {track_index}")
             return False
             
         try:
@@ -160,7 +146,7 @@ class TrackOperationsController(GuitarProMixin):
                     for beat in voice.beats:
                         for note in beat.notes:
                             # Skip tied notes (they reference the same pitch as a previous note)
-                            if note.type == gp.models.NoteType.tie:
+                            if note.type == NoteType.tie:
                                 continue
                                 
                             # Calculate new fret position based on string and current value
@@ -188,7 +174,7 @@ class TrackOperationsController(GuitarProMixin):
                             
             return True
         except Exception as e:
-            print(f"Error transposing track: {e}")
+            logger.error(f"Error transposing track: {e}")
             return False
             
     def get_track_tab(self, track_index: int) -> str:
@@ -311,4 +297,4 @@ class TrackOperationsController(GuitarProMixin):
             'is_solo': track.isSolo,
             'is_mute': track.isMute,
             'measure_count': len(track.measures)
-        } 
+        }

@@ -9,6 +9,7 @@ Use Python 3.12 and uv. From the repository root run the following commands.
 ```sh
 uv sync --python 3.12
 uv run python verify.py
+uv run python -m unittest discover -s tests
 uv run python guitar_pro_stdio.py
 ```
 
@@ -63,9 +64,9 @@ A Message Control Protocol (MCP) server for manipulating Guitar Pro files. This 
 
 ## Requirements
 
-- Python 3.10 or higher
+- Python 3.11 or higher
 - PyGuitarPro library
-- MCP server framework
+- MCP Python SDK 2.x
 - MIDI support (mido library)
 - uv (recommended for package management)
 

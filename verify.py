@@ -30,7 +30,7 @@ async def test(d):
         assert len(tools)>=39
         async def call(tool,fail=False,**args):
             res=await s.call_tool(tool,args)
-            if res.isError:
+            if res.is_error:
                 if fail: return
                 raise ValueError(res.content[0].text)
             data=json.loads(res.content[0].text)
