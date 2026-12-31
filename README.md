@@ -573,3 +573,13 @@ The complete uncompressed project must fit the existing 128 MiB limit.
 spaced by time for one track. WAV/MP3 uses synthesized MIDI preview tones for
 the full score. It omits backing audio, RSE, controllers and pitch bends.
 MP3 encoding uses FFmpeg (system binary or imageio-ffmpeg).
+
+## Maintenance and releases
+
+CI runs lint, unit tests and MCP integration tests on pull requests and pushes
+to develop/main. The coverage artifact contains branch and line information.
+Weekly Dependabot updates target develop once GitHub reads the configuration
+from the default branch. To release, update the project version, review the
+changes and push a matching vMAJOR.MINOR.PATCH tag on the reviewed commit.
+The tag workflow retests, verifies the version and publishes a GitHub release
+with the wheel, source distribution, checkout ZIP and checksums.

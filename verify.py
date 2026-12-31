@@ -26,7 +26,7 @@ async def test(d):
     import os
     fixture = d / 'fixture.gp'
     make_fixture(fixture)
-    server=StdioServerParameters(command=sys.executable,env={'GP8_TEMPLATE':os.getenv('GP8_TEMPLATE',str(fixture))},args=[str(Path.cwd()/'guitar_pro_stdio.py')])
+    server=StdioServerParameters(command=sys.executable,env={**({'COVERAGE_PROCESS_START':os.environ['COVERAGE_PROCESS_START']} if 'COVERAGE_PROCESS_START' in os.environ else {}),'GP8_TEMPLATE':os.getenv('GP8_TEMPLATE',str(fixture))},args=[str(Path.cwd()/'guitar_pro_stdio.py')])
     async with stdio_client(server) as (r,w),ClientSession(r,w) as s:
         await s.initialize()
         tools=(await s.list_tools()).tools

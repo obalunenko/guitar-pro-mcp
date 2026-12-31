@@ -61,3 +61,8 @@ Thumbs.db
 *.gp[345]
 node_modules/
 uv.lock
+
+.coverage
+.coverage.*
+coverage.xml
+.ruff_cache/
