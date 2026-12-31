@@ -36,6 +36,34 @@ Capo and tied-note pitch edits are unsupported. Edits can leave unused XML entri
 
 GP8 and RSE writes validate a temporary archive and publish it using a hard link on the same filesystem. Existing files are never replaced. Use a local filesystem supporting hard links. The reader reports detected backing audio and sync points in `audio_features`. Replacing bars in flagged projects requires `allow_lossy=true`. Check synchronization in Guitar Pro afterwards.
 
+## GP8 RSE
+
+Each edit takes an input `file_path` and an unused `output_path`. Use the resulting file as input to the next call. Indexes start at zero. Values are normalized from 0 to 1. Use a track already configured for RSE.
+
+| Tool | Behavior |
+|---|---|
+| `list_gp8_effects` | List 61 GPIF identifiers with observed parameter counts, optionally augmented from a local file. The catalog covers a subset of Guitar Pro. |
+| `get_gp8_effect_chain` | Read slots, bypass state, initial mixer and track sound events. Empty slots read as null. |
+| `set_gp8_effect_chain` | Replace up to six slots in order. Each entry has id, parameters and optional bypass. An empty array clears the chain. |
+| `set_gp8_effect_parameters` | Patch one effect by slot. Example patch for the third parameter is `{"2":0.23}`. Toggle bypass independently. |
+| `set_gp8_amp` | Replace the selected amp or append one. A06_StackBritishStack has built-in settings. Supply the complete normalized array for other models. Knob ordering is model-specific. |
+| `set_gp8_mixer` | Change volume and pan on E56 strips and update their start events. Center is 0.5. Playback state is Default, Mute or Solo. Later events are retained. |
+| `save_gp8_preset` | Write a new `preset_path` in gp8-chain-1 JSON format. Stores effect order, values and bypass. Excludes empty slots, soundbanks, automation and mixer. |
+| `load_gp8_preset` | Apply a JSON chain to an existing sound or pass `new_sound_name` to clone it with a distinct label and return its index. |
+| `set_gp8_sound_automation` | Switch sounds at bar starts using `changes`. Keep changes within bars. Forced sound selection must be disabled. |
+
+Example workflow for a two-bar project with one existing sound. Save a chain to JSON, then use the following arguments to create a second sound and schedule it.
+
+```json
+{"file_path":"/tmp/original.gp","preset_path":"/tmp/lead.json","new_sound_name":"Solo","output_path":"/tmp/parts.gp"}
+```
+
+```json
+{"file_path":"/tmp/parts.gp","changes":[{"bar":0,"sound_index":0},{"bar":1,"sound_index":1}],"output_path":"/tmp/final.gp"}
+```
+
+Full chain replacement discards previous effect-specific XML. Use a parameter patch to preserve unrelated fields. Project-specific effects require matching IDs and parameter counts in the destination or built-in catalog. MIDI export omits RSE.
+
 ## Optional GP7 and GP8 MIDI export
 
 `export_gp_to_midi(file_path, output_path)` uses alphaTab in a separate Node 20+ process. It reads a .gp file and writes a new .mid file. It leaves the native GP8 writer and the current legacy session untouched. MIDI omits RSE and backing audio. Install and test from the checkout with a real local GP8 template.
@@ -77,7 +105,7 @@ Use `load_guitar_pro` and `save_guitar_pro` with .gp3, .gp4 or .gp5 files. The s
 
 ## Verification
 
-`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 46 registered tools. Review exported scores in Guitar Pro before relying on playback.
+`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 55 registered tools. Review exported scores in Guitar Pro before relying on playback.
 
 ## Upstream documentation
 

@@ -11,9 +11,12 @@ def make_fixture(path):
         z.writestr('Content/score.gpif', """<GPIF>
         <GPVersion>8.1.5</GPVersion><Score><Title/><Artist/></Score>
         <MasterTrack><Tracks>0</Tracks><Automations><Automation><Type>Tempo</Type><Value>120 2</Value></Automation></Automations></MasterTrack>
-        <Tracks><Track id="0"><Name>Fixture</Name><Staves><Staff><Properties>
+        <Tracks><Track id="0"><Name>Fixture</Name><PlaybackState>Default</PlaybackState>
+        <RSE><ChannelStrip version="E56"><Parameters>0 0 0 0 0 0 0 0 0 0 0 0.5 0.5 0 0 0</Parameters>
+        <Automations><Automation><Type>DSPParam_12</Type><Bar>0</Bar><Position>0</Position><Value>0.5</Value></Automation></Automations>
+        </ChannelStrip></RSE><Staves><Staff><Properties>
         <Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property>
-        </Properties></Staff></Staves><Sounds><Sound><Name>Test</Name>
+        </Properties></Staff></Staves><Sounds><Sound><Name>Test</Name><Path>Fixture</Path><Role>User</Role>
         <RSE><EffectChain/></RSE></Sound></Sounds></Track></Tracks>
         <MasterBars><MasterBar><Time>4/4</Time><Bars>0</Bars></MasterBar></MasterBars>
         <Bars/><Voices/><Beats/><Notes/><Rhythms/></GPIF>""")
@@ -53,7 +56,7 @@ async def test(d):
             assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
         off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
         assert off[0]['effects']==info[0]['effects'][:3]
-        assert len(tools)==46
+        assert len(tools)==55
         a,b,c=[str(d/f'{x}.gp') for x in 'abc']
         bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
                {'notes':[{'string':1,'fret':6,'tapping':True}]},
@@ -64,6 +67,54 @@ async def test(d):
                {'duration':2,'notes':[{'string':2,'fret':9,'vibrato':True}]}]]
         await call('create_gp8_score',output_path=a,bars=bars,title='GP8 Native',tempo=96)
         await call('create_gp8_score',output_path=a,bars=bars,fail=True)
+        # Native RSE tools use the same temporary template as the notation tests.
+        def gpfile(name):
+            return str(d/(name+'.gp'))
+        ids={item['id']:item for item in await call('list_gp8_effects',file_path=a)}
+        assert ids['A06_StackBritishStack']['counts']==[8] and ids['A07_StackRecti']['amp']
+        chain=[dict(id='E03_OverdriveScreamer',parameters=[.75,.3,.6]),
+               dict(id='A06_StackBritishStack',parameters=[1,.7,.5,.4,.5,.4,.7,0]),
+               dict(id='M12_DelayDigitalDelay',parameters=[.25,.3,.15]),
+               dict(id='M04_StudioReverbRoomAmbience',parameters=[1,.3,.4,.5,.2])]
+        for invalid in [chain*2,[dict(id='bogus',parameters=[1])],
+                        [dict(id='M12_DelayDigitalDelay',parameters=[.1,.2])]]:
+            await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=invalid,fail=True)
+            assert not Path(gpfile('chain')).exists()
+        await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=chain)
+        await call('set_gp8_amp',file_path=gpfile('chain'),output_path=gpfile('amp'),
+                   amp_id='A07_StackRecti',parameters=[.6,.5,.5,.5,.5,.5,.5])
+        await call('set_gp8_effect_parameters',file_path=gpfile('amp'),output_path=gpfile('patch'),
+                   effect_index=2,parameters={'2':1.1},fail=True)
+        await call('set_gp8_effect_parameters',file_path=gpfile('amp'),output_path=gpfile('patch'),
+                   effect_index=2,parameters={'2':.23},bypass=True)
+        patched=await call('get_gp8_effect_chain',file_path=gpfile('patch'))
+        assert patched['effects'][1]['id']=='A07_StackRecti'
+        assert patched['effects'][2]['parameters']==[.25,.3,.23] and patched['effects'][2]['bypass']
+        preset=str(d/'lead.json')
+        await call('save_gp8_preset',file_path=gpfile('patch'),preset_path=preset)
+        await call('save_gp8_preset',file_path=gpfile('patch'),preset_path=preset,fail=True)
+        lead=await call('load_gp8_preset',file_path=gpfile('chain'),output_path=gpfile('lead'),
+                        preset_path=preset,new_sound_name='Solo')
+        idx=lead['sound_index']
+        await call('set_gp8_mixer',file_path=gpfile('lead'),output_path=gpfile('mixed'),
+                   volume=.63,pan=.4,state='Solo')
+        await call('set_gp8_sound_automation',file_path=gpfile('mixed'),output_path=gpfile('switched'),
+                   changes=[dict(bar=2,sound_index=idx)],fail=True)
+        await call('set_gp8_sound_automation',file_path=gpfile('mixed'),output_path=gpfile('switched'),
+                   changes=[dict(bar=1,sound_index=idx),dict(bar=0,sound_index=0)])
+        result=await call('get_gp8_effect_chain',file_path=gpfile('switched'),sound_index=idx)
+        assert result['mixer']==dict(volume=.63,pan=.4,state='Solo')
+        with ZipFile(gpfile('switched')) as archive:
+            xml=archive.read('Content/score.gpif')
+            assert b'<Name><![CDATA[Solo]]></Name>' in xml
+            assert b'<Label><![CDATA[Solo]]></Label>' in xml
+            assert b';Solo;User]]></Value>' in xml
+        assert result['effects']==patched['effects']
+        assert [ev['bar'] for ev in result['automation']]==[0,1]
+        assert result['automation'][1]['sound'].endswith(';Solo;User')
+        assert (await call('get_gp8_effect_chain',file_path=gpfile('switched')))['effects'][1]['id']=='A06_StackBritishStack'
+        assert (await call('read_gp8_score',file_path=gpfile('switched')))==(await call('read_gp8_score',file_path=a))
+        print('RSE engine OK')
         project=str(d/'project.gp')
         solo=str(d/'solo.gp')
         before=await call('read_gp8_score',file_path=a)
@@ -227,6 +278,6 @@ async def test(d):
             curve=beats[i].effect.tremoloBar if i<22 else es[i].bend
             spec=next(iter(fx[i].values()))
             assert curve.type.name==spec['kind'] and curve.points[-1].value==2*spec['points'][-1]['semitones']
-        print('GP upgrade OK: 46 tools, 2 tracks, 27 effects, GP5/JSON, validation')
+        print('GP upgrade OK: 55 tools, 2 tracks, 27 effects, GP5/JSON, validation')
 with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(asyncio.wait_for(test(Path(tmp)),60))

@@ -84,7 +84,7 @@ class StdioTest(unittest.TestCase):
         self.assertIn("tools", initialized["capabilities"])
         request("notifications/initialized")
         tools = request("tools/list", {})["tools"]
-        self.assertEqual(len(tools), 46)
+        self.assertEqual(len(tools), 55)
         self.assertTrue(all("ctx" not in tool["inputSchema"]["properties"] for tool in tools))
 
         call("get_song_info", expected="error")
@@ -162,7 +162,17 @@ class StdioTest(unittest.TestCase):
         call("import_from_json", file_path=score_json)
         self.assertEqual(call("get_song_info")["data"]["title"], "Stdio test")
         self.assertEqual(call("get_track_notes", track_index=track)["data"], notes)
-        self.assertEqual(called | {"get_gp8_project","edit_gp8_project","export_gp_to_midi","add_gp_notes","set_gp_tuning","read_gp8_score","write_gp8_bars","edit_gp8_notes","create_gp8_score","get_gp8_sounds","set_gp8_guitar_sound"}, {tool["name"] for tool in tools})
+        self.assertEqual(called | {
+            'list_gp8_effects',
+            'get_gp8_effect_chain',
+            'set_gp8_effect_chain',
+            'set_gp8_effect_parameters',
+            'set_gp8_amp',
+            'set_gp8_mixer',
+            'save_gp8_preset',
+            'load_gp8_preset',
+            'set_gp8_sound_automation',
+        } | {"get_gp8_project","edit_gp8_project","export_gp_to_midi","add_gp_notes","set_gp_tuning","read_gp8_score","write_gp8_bars","edit_gp8_notes","create_gp8_score","get_gp8_sounds","set_gp8_guitar_sound"}, {tool["name"] for tool in tools})
 
 
 if __name__ == "__main__":
