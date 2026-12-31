@@ -1,3 +1,7 @@
+from gp8 import register_gp8
+from pathlib import Path
+from rse import register_rse
+from editor import Effects, Event, batch, register
 from mcp import types
 from mcp.server.fastmcp import FastMCP, Context
 from typing import Optional, Dict, Any, List
@@ -9,6 +13,8 @@ def setup_mcp_tools(mcp: FastMCP, controller) -> None:
     def load_guitar_pro(ctx: Context, file_path: str) -> Dict[str, Any]:
         """Load a Guitar Pro file."""
         try:
+            if Path(file_path).suffix not in ('.gp3','.gp4','.gp5'):
+                raise ValueError('Use .gp3/.gp4/.gp5 here. For native .gp use read_gp8_score, create_gp8_score, edit_gp8_notes or write_gp8_bars')
             controller.load_file(file_path)
             return {"status": "success", "message": f"Loaded Guitar Pro file: {file_path}"}
         except Exception as e:
@@ -18,6 +24,8 @@ def setup_mcp_tools(mcp: FastMCP, controller) -> None:
     def save_guitar_pro(ctx: Context, file_path: str) -> Dict[str, Any]:
         """Save the current song to a Guitar Pro file."""
         try:
+            if Path(file_path).suffix not in ('.gp3','.gp4','.gp5'):
+                raise ValueError('Use .gp3/.gp4/.gp5 here. For native .gp use read_gp8_score, create_gp8_score, edit_gp8_notes or write_gp8_bars')
             controller.save_file(file_path)
             return {"status": "success", "message": f"Saved Guitar Pro file: {file_path}"}
         except Exception as e:
@@ -78,17 +86,23 @@ def setup_mcp_tools(mcp: FastMCP, controller) -> None:
         except Exception as e:
             return {"status": "error", "message": f"Error adding measure: {str(e)}"}
 
+    register(mcp, controller)
+    register_rse(mcp)
+    register_gp8(mcp)
+
     @mcp.tool("add_gp_note")
-    def add_gp_note(ctx: Context, track_index: int, measure_index: int, string: int, fret: int, 
-                 duration: int = 4, voice_index: int = 0, beat_index: int = 0) -> Dict[str, Any]:
-        """Add a note to a specific track, measure, and string."""
+    def add_gp_note(ctx: Context, track_index: int, measure_index: int, string: int, fret: int,
+                    duration: int = 4, voice_index: int = 0, beat_index: int = 0,
+                    effects: Effects | None = None, dotted: bool = False,
+                    dead: bool = False, replace: bool = False) -> Dict[str, Any]:
+        """Write one note. For chords use distinct strings at the same beat."""
         try:
-            if controller.add_note(track_index, measure_index, string, fret, duration, voice_index, beat_index):
-                return {"status": "success", 
-                        "message": f"Added note: string {string}, fret {fret} to measure {measure_index}"}
-            return {"status": "error", "message": "Failed to add note"}
-        except Exception as e:
-            return {"status": "error", "message": f"Error adding note: {str(e)}"}
+            event = Event(measure_index=measure_index, beat_index=beat_index, string=string,
+                          fret=fret, duration=duration, voice_index=voice_index, effects=effects,
+                          dotted=dotted, kind='dead' if dead else 'normal')
+            return batch(controller,track_index,[event],replace)
+        except Exception as exc:
+            return {"status":"error","message":str(exc)}
 
     @mcp.tool("export_to_midi")
     def export_to_midi(ctx: Context, file_path: str) -> Dict[str, Any]:

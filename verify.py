@@ -1,0 +1,135 @@
+import asyncio,sys,json,tempfile
+from pathlib import Path
+from mcp import ClientSession,StdioServerParameters
+from mcp.client.stdio import stdio_client
+import guitarpro as gp
+
+def make_fixture(path):
+    """Structural test only. No user assets or binary style data."""
+    from zipfile import ZipFile
+    with ZipFile(path, 'w') as z:
+        z.writestr('Content/score.gpif', """<GPIF>
+        <GPVersion>8.1.5</GPVersion><Score><Title/><Artist/></Score>
+        <MasterTrack><Automations><Automation><Type>Tempo</Type><Value>120 2</Value></Automation></Automations></MasterTrack>
+        <Tracks><Track id="0"><Name>Fixture</Name><Staves><Staff><Properties>
+        <Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property>
+        </Properties></Staff></Staves><Sounds><Sound><Name>Test</Name>
+        <RSE><EffectChain/></RSE></Sound></Sounds></Track></Tracks>
+        <MasterBars><MasterBar><Time>4/4</Time><Bars>0</Bars></MasterBar></MasterBars>
+        <Bars/><Voices/><Beats/><Notes/><Rhythms/></GPIF>""")
+
+
+async def test(d):
+    import os
+    fixture = d / 'fixture.gp'
+    make_fixture(fixture)
+    server=StdioServerParameters(command=sys.executable,env={'GP8_TEMPLATE':os.getenv('GP8_TEMPLATE',str(fixture))},args=[str(Path.cwd()/'guitar_pro_stdio.py')])
+    async with stdio_client(server) as (r,w),ClientSession(r,w) as s:
+        await s.initialize()
+        tools=(await s.list_tools()).tools
+        assert len(tools)>=39
+        async def call(tool,fail=False,**args):
+            res=await s.call_tool(tool,args)
+            if res.isError:
+                if fail: return
+                raise ValueError(res.content[0].text)
+            data=json.loads(res.content[0].text)
+            assert (data['status']=='success')!=fail,(tool,data)
+            return data.get('data',data)
+        from zipfile import ZipFile
+        source=d/'rse.gp'
+        with ZipFile(source,'w') as z:
+            z.writestr('Content/score.gpif','<GPIF><GPVersion>8.1.5</GPVersion><Tracks><Track><Name>Test</Name><InstrumentSet><Type>electricGuitar</Type></InstrumentSet><Sounds><Sound><Name>Lead</Name><MIDI><Program>25</Program></MIDI><RSE><SoundbankPatch>Classic-Guitar</SoundbankPatch><EffectChain/></RSE></Sound></Sounds></Track></Tracks></GPIF>')
+            z.writestr('VERSION','test')
+        src=os.getenv('TEST_GP8',str(source))
+        dest=str(d/'delay.gp')
+        await call('set_gp8_guitar_sound',file_path=src,output_path=dest)
+        await call('set_gp8_guitar_sound',file_path=src,output_path=dest,fail=True)
+        info=await call('get_gp8_sounds',file_path=dest)
+        assert [x['id'] for x in info[0]['effects']]==['E03_OverdriveScreamer','A06_StackBritishStack','E30_EqGEq','M12_DelayDigitalDelay']
+        if 'TEST_GP8' in os.environ:
+            assert info==await call('get_gp8_sounds',file_path=src)
+        with ZipFile(src) as zin, ZipFile(dest) as zout:
+            assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
+        off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
+        assert off[0]['effects']==info[0]['effects'][:3]
+        assert len(tools)==43
+        a,b,c=[str(d/f'{x}.gp') for x in 'abc']
+        bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
+               {'notes':[{'string':1,'fret':6,'tapping':True}]},
+               {'notes':[{'string':1,'fret':7,'harmonic':'Pinch'}]},
+               {'notes':[{'string':1,'fret':8}],'dip':-2}],
+              [{'duration':8,'notes':[{'string':2,'fret':5},{'string':1,'fret':5}]},
+               {'duration':8},{'duration':4,'notes':[{'string':2,'fret':7,'bend':2}]},
+               {'duration':2,'notes':[{'string':2,'fret':9,'vibrato':True}]}]]
+        await call('create_gp8_score',output_path=a,bars=bars,title='GP8 Native',tempo=96)
+        await call('create_gp8_score',output_path=a,bars=bars,fail=True)
+        result=await call('read_gp8_score',file_path=a)
+        assert result['measures']==2 and len(result['beats'])==8 and result['beats'][5]['notes']==[]
+        assert result['beats'][3]['whammy']['middleValue']=='-100.0'
+        await call('edit_gp8_notes',file_path=a,output_path=b,changes=[dict(measure=0,beat=0,string=1,fret=3)])
+        x=await call('read_gp8_score',file_path=b)
+        assert x['beats'][0]['notes'][0]['fret']==3 and x['beats'][0]['notes'][0]['effects']['PalmMuted']
+        await call('write_gp8_bars',file_path=b,output_path=c,start=1,bars=[[{'duration':4}]],fail=True)
+        await call('write_gp8_bars',file_path=b,output_path=c,start=1,bars=[bars[1]])
+        assert await call('read_gp8_score',file_path=c)==x
+        assert await call('get_gp8_sounds',file_path=a)==await call('get_gp8_sounds',file_path=c)
+        await call('save_guitar_pro',file_path=str(d/'invalid.gp'),fail=True)
+        assert not (d/'invalid.gp').exists()
+        if os.getenv('NATIVE_CHECK'):
+            ref=os.environ['NATIVE_CHECK']
+            await call('edit_gp8_notes',file_path=ref,output_path=str(d/'shared.gp'),track_index=1,changes=[dict(measure=1,beat=1,string=1,fret=8)])
+            seq=await call('read_gp8_score',file_path=str(d/'shared.gp'),track_index=1,start=1)
+            assert [i['notes'][0]['fret'] for i in seq['beats'][:3]]==[5,8,5]
+        print('Native GP8 OK')
+        print('GP8 RSE OK')
+        await call('create_new_gp_song',title='GP test')
+        tracks=await call('get_gp_tracks')
+        assert len(tracks)==1 and tracks[0]['strings']==6
+        await call('add_gp_measure')
+        await call('add_gp_track',name='Solo')
+        await call('set_gp_tuning',track_index=1,pitches=[63,58,54,49,44,39])
+        await call('add_gp_note',track_index=0,measure_index=0,string=1,fret=3,duration=1,effects={'vibrato':True})
+        fx=[dict(harmonic=dict(kind=k,**extra)) for k,extra in [('natural',{}),('artificial',dict(pitch=9)),('pinch',{}),('tapped',dict(fret=17)),('semi',{})]]
+        fx += [dict(palm_mute=True),dict(tapping=True),dict(legato=True),dict(slides=['legatoSlideTo']),dict(grace_fret=2),dict(trill_fret=7),dict(tremolo_picking=16),dict(ghost=True),dict(accent=True),dict(staccato=True),dict(let_ring=True)]
+        for k in ['dip','dive','return_','releaseUp','releaseDown','invertedDip','bend','bendRelease','bendReleaseBend','prebend','prebendRelease']:
+            key='bend' if k.lower().startswith(('bend','prebend')) else 'tremolo_bar'
+            fx.append({key:dict(kind=k,points=[dict(position=0,semitones=0),dict(position=12,semitones=2 if key=='bend' else -2)])})
+        events=[dict(measure_index=i//16,beat_index=i%16,string=1,fret=5,duration=16,effects=f) for i,f in enumerate(fx)]
+        await call('add_gp_notes',track_index=1,events=events+[events[0]],fail=True)
+        assert not await call('get_track_notes',track_index=1)
+        await call('add_gp_notes',track_index=1,events=events+[dict(measure_index=1,beat_index=11,kind='rest',duration=16),dict(measure_index=1,beat_index=12,kind='dead',string=2,fret=3,duration=4)])
+        await call('add_gp_notes',track_index=1,events=[dict(measure_index=1,beat_index=13,kind='rest')],fail=True)
+        a,b,j=[str(d/name) for name in ('test.gp5','again.gp5','score.json')]
+        await call('save_guitar_pro',file_path=a)
+        await call('load_guitar_pro',file_path=a)
+        notes=await call('get_track_notes',track_index=1)
+        assert len(notes)==29 and notes[-2]['is_rest'] and notes[-1]['kind']=='dead'
+        await call('export_to_json',file_path=j)
+        raw=json.loads(Path(j).read_text())
+        raw['song']['title']='Edited'
+        Path(j).write_text(json.dumps(raw))
+        await call('import_from_json',file_path=j)
+        await call('save_guitar_pro',file_path=b)
+        await call('load_guitar_pro',file_path=b)
+        assert notes==await call('get_track_notes',track_index=1)
+        song=gp.parse(b)
+        assert song.title=='Edited' and len(song.measureHeaders)==2
+        assert [t.channel.instrument for t in song.tracks]==[25,24]
+        assert [len(t.strings) for t in song.tracks]==[6,6]
+        assert song.tracks[1].strings[0].value==63
+        assert song.tracks[0].measures[0].voices[0].beats[0].notes[0].effect.vibrato
+        beats=[b for bar in song.tracks[1].measures for b in bar.voices[0].beats]
+        es=[b.notes[0].effect for b in beats[:27]]
+        assert [type(e.harmonic).__name__ for e in es[:5]]==['NaturalHarmonic','ArtificialHarmonic','PinchHarmonic','TappedHarmonic','SemiHarmonic']
+        assert es[1].harmonic.pitch.value==9 and es[3].harmonic.fret==17
+        assert es[5].palmMute and beats[6].effect.slapEffect.name=='tapping' and es[7].hammer
+        assert es[8].slides and es[9].grace and es[10].trill and es[11].tremoloPicking
+        assert es[12].ghostNote and es[13].accentuatedNote and es[14].staccato and es[15].letRing
+        for i in range(16,27):
+            curve=beats[i].effect.tremoloBar if i<22 else es[i].bend
+            spec=next(iter(fx[i].values()))
+            assert curve.type.name==spec['kind'] and curve.points[-1].value==2*spec['points'][-1]['semitones']
+        print('GP upgrade OK: 43 tools, 2 tracks, 27 effects, GP5/JSON, validation')
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(asyncio.wait_for(test(Path(tmp)),60))

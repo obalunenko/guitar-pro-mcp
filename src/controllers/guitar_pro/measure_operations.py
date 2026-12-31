@@ -15,30 +15,17 @@ class MeasureOperationsController(GuitarProMixin):
         if self.current_song is None:
             self.create_new_song()
             
-        header = MeasureHeader()
-        
-        # Set up default time signature (4/4)
-        time_sig = TimeSignature()
-        time_sig.numerator = 4
-        time_sig.denominator.value = 4
-        header.timeSignature = time_sig
-        
-        # Set up default key signature (C major)
-        header.keySignature = KeySignature.CMajor
-        
-        # Add the header to the song
-        self.current_song.measureHeaders.append(header)
-        
-        # For each track, add a new measure with this header
-        for track in self.current_song.tracks:
-            measure = Measure(track, header)
-            # Add a default voice
-            voice = Voice(measure)
-            measure.voices.append(voice)
-            track.measures.append(measure)
-            
-        return len(self.current_song.measureHeaders) - 1
-        
+        from copy import deepcopy
+        song = self.current_song
+        prev = song.measureHeaders[-1]
+        header = MeasureHeader(number=len(song.measureHeaders)+1,
+            start=prev.start+prev.length, timeSignature=deepcopy(prev.timeSignature),
+            keySignature=prev.keySignature)
+        song.addMeasureHeader(header)
+        for t in song.tracks:
+            t.measures.append(Measure(t,header))
+        return len(song.measureHeaders)-1
+
     def set_time_signature(self, measure_index: int, numerator: int, denominator: int) -> bool:
         """
         Set the time signature for a measure.

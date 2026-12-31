@@ -1,0 +1,340 @@
+"""Native GP8 archive operations, independent of the legacy GP3-5 session."""
+import os
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+from fractions import Fraction
+from typing import Literal
+from pydantic import Field
+from editor import Strict
+from rse import read, one, children, text, set_text, tracks, SCORE
+
+TEMPLATE = Path(os.environ.get('GP8_TEMPLATE', Path(__file__).with_name('template.gp'))).expanduser()
+VALUES = {1:'Whole',2:'Half',4:'Quarter',8:'Eighth',16:'16th',32:'32nd',64:'64th'}
+KINDS = ('Bar','Voice','Beat','Note','Rhythm')
+STANDARD = [64,59,55,50,45,40]
+
+
+def add(parent, tag, value=None, **attrs):
+    n=parent.ownerDocument.createElement(tag)
+    for k,v in attrs.items():
+        n.setAttribute(k,str(v))
+    if value is not None:
+        set_text(n,str(value))
+    parent.appendChild(n)
+    return n
+
+
+def value(node,tag,default=''):
+    return text(one(node,tag)) if children(node,tag) else default
+
+
+def props(node):
+    return {p.getAttribute('name'):p for group in children(node,'Properties')
+            for p in children(group,'Property')}
+
+
+def prop(node,name,tag='Enable',v=None):
+    p=props(node).get(name)
+    if p is None:
+        p=add(one(node,'Properties'),'Property',name=name)
+    while p.firstChild:
+        p.removeChild(p.firstChild)
+    return add(p,tag,v)
+
+
+def tuning(t):
+    staves=children(one(t,'Staves'),'Staff')
+    if len(staves)!=1 or 'Tuning' not in props(staves[0]):
+        raise ValueError('Select a single-staff fretted track')
+    p=props(staves[0])
+    return [int(s) for s in value(p['Tuning'],'Pitches').split()][::-1]
+
+
+def pitch(n,t,string,fret):
+    staff=one(one(t,'Staves'),'Staff')
+    p=props(staff)
+    if any(int(value(p[k],'Fret','0')) for k in ('CapoFret','PartialCapoFret') if k in p):
+        raise ValueError('Capo editing is not supported')
+    pitches=tuning(t)
+    if not 1<=string<=len(pitches) or not 0<=fret<=int(value(p['FretCount'],'Number','24') if 'FretCount' in p else 24):
+        raise ValueError('String or fret outside track range')
+    midi=pitches[string-1]+fret
+    if midi>127:
+        raise ValueError('Pitch outside MIDI range')
+    prop(n,'String','String',len(pitches)-string)
+    prop(n,'Fret','Fret',fret)
+    prop(n,'Midi','Number',midi)
+    shift=0
+    if children(t,'Transpose'):
+        tr=one(t,'Transpose')
+        shift=int(value(tr,'Octave','0'))*12+int(value(tr,'Chromatic','0'))
+    for key,num in [('ConcertPitch',midi),('TransposedPitch',midi-shift)]:
+        pc='C C# D D# E F F# G G# A A# B'.split()[num%12]
+        q=prop(n,key,'Pitch')
+        add(q,'Step',pc[0])
+        add(q,'Accidental',pc[1:])
+        add(q,'Octave',num//12)
+
+
+class Note8(Strict):
+    string:int=Field(ge=1,le=12,description='1 = highest string')
+    fret:int=Field(ge=0,le=36)
+    palm_mute:bool=False
+    tapping:bool=False
+    dead:bool=False
+    vibrato:bool=False
+    legato:bool=False
+    ghost:bool=False
+    accent:bool=False
+    staccato:bool=False
+    let_ring:bool=False
+    slide:Literal['shift','legato']|None=None
+    harmonic:Literal['Natural','Artificial','Pinch','Tap','Semi']|None=None
+    harmonic_interval:float|None=Field(None,ge=0,le=36)
+    bend:float|None=Field(None,ge=0,le=12,description='Rise in semitones')
+    def build(self,n,t):
+        add(n,'InstrumentArticulation',0)
+        if self.vibrato: add(n,'Vibrato','Slight')
+        if self.let_ring: add(n,'LetRing')
+        if self.ghost: add(n,'AntiAccent','Normal')
+        if self.accent or self.staccato: add(n,'Accent',8*self.accent+self.staccato)
+        add(n,'Properties')
+        pitch(n,t,self.string,self.fret)
+        for flag,name in [(self.palm_mute,'PalmMuted'),(self.tapping,'Tapped'),
+                          (self.dead,'Muted'),(self.legato,'HopoOrigin')]:
+            if flag: prop(n,name)
+        if self.slide: prop(n,'Slide','Flags',1 if self.slide=='shift' else 2)
+        if self.harmonic:
+            prop(n,'Harmonic')
+            interval=self.harmonic_interval
+            if interval is None: interval=self.fret if self.harmonic=='Natural' else 12
+            prop(n,'HarmonicFret','HFret',interval)
+            prop(n,'HarmonicType','HType',self.harmonic)
+        if self.bend is not None:
+            prop(n,'Bended')
+            for k,v in dict(OriginValue=0,OriginOffset=0,MiddleOffset1=50,MiddleOffset2=50,
+                            MiddleValue=self.bend*25,DestinationOffset=100,DestinationValue=self.bend*50).items():
+                prop(n,'Bend'+k,'Float',v)
+
+
+class Beat8(Strict):
+    duration:Literal[1,2,4,8,16,32,64]=4
+    dotted:bool=False
+    notes:list[Note8]=Field(default_factory=list,max_length=12,description='Empty = rest. Multiple notes = chord')
+    dip:float|None=Field(None,ge=-24,le=24,description='Whammy excursion in semitones, then return to pitch')
+    dynamic:Literal['PPP','PP','P','MP','MF','F','FF','FFF']='F'
+
+
+class Change(Strict):
+    measure:int=Field(ge=0)
+    voice:int=Field(0,ge=0,le=3)
+    beat:int=Field(ge=0)
+    string:int=Field(ge=1,le=12)
+    fret:int=Field(ge=0,le=36)
+    new_string:int|None=Field(None,ge=1,le=12)
+
+
+class Score:
+    def __init__(self,path):
+        self.path=path
+        self.doc=read(path)
+        self.root=self.doc.documentElement
+        self.ts=tracks(self.doc)
+        self.master=one(self.root,'MasterBars')
+        self.bars=children(self.master,'MasterBar')
+        self.table={}
+        self.next={}
+        for kind in KINDS:
+            group=one(self.root,kind+'s')
+            self.table[kind]={n.getAttribute('id'):n for n in children(group,kind)}
+            self.next[kind]=max(map(int,self.table[kind]),default=-1)+1
+
+    def new(self,kind,copy=None):
+        group=one(self.root,kind+'s')
+        n=add(group,kind) if copy is None else group.appendChild(copy.cloneNode(True))
+        idx=str(self.next[kind])
+        self.next[kind]+=1
+        n.setAttribute('id',idx)
+        self.table[kind][idx]=n
+        return n,idx
+
+    def ref(self,parent,field,kind,index,clone=False):
+        node=one(parent,field)
+        ids=text(node).split()
+        if index<0 or index>=len(ids): raise ValueError(f'No {kind} at index {index}')
+        if ids[index]=='-1': return None
+        n=self.table[kind][ids[index]]
+        if clone:
+            n,ids[index]=self.new(kind,n)
+            set_text(node,' '.join(ids))
+        return n
+
+    def bar(self,ti,mi,clone=False):
+        if not 0<=ti<len(self.ts) or not 0<=mi<len(self.bars):
+            raise ValueError('Invalid measure or track')
+        tuning(self.ts[ti])
+        idx=sum(len(children(one(t,'Staves'),'Staff')) for t in self.ts[:ti])
+        return self.ref(self.bars[mi],'Bars','Bar',idx,clone)
+
+    def describe(self,ti,start,count):
+        t=self.ts[ti]
+        pitches=tuning(t)
+        result=[]
+        for mi in range(start,min(start+count,len(self.bars))):
+            bar=self.bar(ti,mi)
+            for vi,vid in enumerate(value(bar,'Voices').split()):
+                if vid=='-1': continue
+                voice=self.table['Voice'][vid]
+                for bi,bid in enumerate(value(voice,'Beats').split()):
+                    b=self.table['Beat'][bid]
+                    r=self.table['Rhythm'][one(b,'Rhythm').getAttribute('ref')]
+                    notes=[]
+                    for nid in value(b,'Notes').split():
+                        n=self.table['Note'][nid]
+                        p=props(n)
+                        notes.append(dict(string=len(pitches)-int(value(p['String'],'String')),
+                            fret=int(value(p['Fret'],'Fret')),midi=int(value(p['Midi'],'Number')) if 'Midi' in p else None,
+                            effects={k:text(v).strip() or ''.join(text(c) for c in v.childNodes if c.nodeType==1) or True
+                                     for k,v in p.items() if k not in ('Midi','Fret','String','ConcertPitch','TransposedPitch')},
+                            marks={v.tagName:text(v) or True for v in n.childNodes if v.nodeType==1 and v.tagName not in ('Properties','InstrumentArticulation')}))
+                    result.append(dict(measure=mi,voice=vi,beat=bi,time=value(self.bars[mi],'Time'),duration=value(r,'NoteValue'),
+                        dots=int(one(r,'AugmentationDot').getAttribute('count') or 1) if children(r,'AugmentationDot') else 0,
+                        whammy=dict(one(b,'Whammy').attributes.items()) if children(b,'Whammy') else None,
+                        grace=value(b,'GraceNotes'),dynamic=value(b,'Dynamic'),notes=notes))
+        return dict(title=value(one(self.root,'Score'),'Title'),measures=len(self.bars),
+                    tracks=[value(track,'Name') for track in self.ts],tuning=pitches,beats=result)
+
+    def change(self,ti,x):
+        bar=self.bar(ti,x.measure,True)
+        voice=self.ref(bar,'Voices','Voice',x.voice,True)
+        if voice is None: raise ValueError('Empty voice')
+        b=self.ref(voice,'Beats','Beat',x.beat,True)
+        t=self.ts[ti]
+        strings=[len(tuning(t))-int(value(props(self.table['Note'][i])['String'],'String')) for i in value(b,'Notes').split()]
+        dest=x.new_string or x.string
+        if dest!=x.string and dest in strings: raise ValueError('String occupied')
+        n=self.ref(b,'Notes','Note',strings.index(x.string),True)
+        if children(n,'Tie'): raise ValueError('Edit tied notes as a whole voice')
+        pitch(n,t,dest,x.fret)
+        if value(props(n).get('HarmonicType',n),'HType')=='Natural':
+            prop(n,'HarmonicFret','HFret',x.fret)
+
+    def replace(self,ti,mi,vi,beats,clone=True):
+        bar=self.bar(ti,mi,clone)
+        meter=Fraction(value(self.bars[mi],'Time'))
+        length=sum(Fraction(3 if x.dotted else 2,2*x.duration) for x in beats)
+        if length!=meter: raise ValueError(f'Measure {mi}: expected {meter}, got {length}')
+        ids=value(bar,'Voices').split()
+        v,ids[vi]=self.new('Voice')
+        set_text(one(bar,'Voices'),' '.join(ids))
+        bids=[]
+        for x in beats:
+            if len({n.string for n in x.notes})!=len(x.notes): raise ValueError('Duplicate string')
+            b,bid=self.new('Beat')
+            bids.append(bid)
+            add(b,'Dynamic',x.dynamic)
+            r,rid=self.new('Rhythm')
+            add(r,'NoteValue',VALUES[x.duration])
+            if x.dotted: add(r,'AugmentationDot',count=1)
+            add(b,'Rhythm',ref=rid)
+            if x.dip is not None:
+                if not x.notes: raise ValueError('Whammy requires a note')
+                add(b,'Whammy',originValue=0,middleValue=x.dip*50,destinationValue=0,
+                    originOffset=0,middleOffset1=50,middleOffset2=50,destinationOffset=100)
+            notes=[]
+            for item in x.notes:
+                n,i=self.new('Note')
+                item.build(n,self.ts[ti])
+                notes.append(i)
+            if notes: add(b,'Notes',' '.join(notes))
+            add(b,'Properties')
+        add(v,'Beats',' '.join(bids))
+
+    def save(self,dst):
+        target=Path(dst)
+        if target.suffix.lower()!='.gp': raise ValueError('Use .gp')
+        payload=self.doc.toxml(encoding='utf-8')
+        with ZipFile(self.path) as src,target.open('xb') as out:
+            try:
+                with ZipFile(out,'w',compression=ZIP_DEFLATED) as z:
+                    for key in src.namelist():
+                        z.writestr(key,payload if key==SCORE else src.read(key))
+                out.flush()
+                check=Score(target)
+                if len(check.bars)!=len(self.bars): raise ValueError('Verification failed')
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+        return dict(status='success',path=str(target),measures=len(self.bars))
+
+
+def register_gp8(mcp):
+    @mcp.tool()
+    def read_gp8_score(file_path:str,track_index:int=Field(0,ge=0),start:int=Field(0,ge=0),
+                       count:int=Field(16,ge=1,le=256))->dict:
+        """Read native GP8 guitar notes, effects and rests. All indices zero-based except strings. Grace beats count separately."""
+        return dict(status='success',data=Score(file_path).describe(track_index,start,count))
+
+    @mcp.tool()
+    def edit_gp8_notes(file_path:str,output_path:str,changes:list[Change],track_index:int=Field(0,ge=0))->dict:
+        """Change frets or strings of existing guitar notes in a new GP8 copy, keeping articulation and RSE. Use read_gp8_score indices."""
+        if not changes: raise ValueError('Supply at least one edit')
+        s=Score(file_path)
+        for item in changes: s.change(track_index,item)
+        return s.save(output_path)
+
+    @mcp.tool()
+    def write_gp8_bars(file_path:str,output_path:str,bars:list[list[Beat8]],start:int=Field(0,ge=0),
+                       track_index:int=Field(0,ge=0),voice:int=Field(0,ge=0,le=3))->dict:
+        """Replace one entire voice in consecutive existing GP8 measures. Replaces its old beat markings. Use [] for notes of a rest. Write to a new path."""
+        if not bars: raise ValueError('Supply bars')
+        s=Score(file_path)
+        for i,beats in enumerate(bars,start): s.replace(track_index,i,voice,beats)
+        return s.save(output_path)
+
+    @mcp.tool()
+    def create_gp8_score(output_path:str,bars:list[list[Beat8]],title:str='Electric Guitar',
+                         artist:str='',tempo:int=Field(120,ge=20,le=400),
+                         tuning_high_first:list[int]|None=None,numerator:int=Field(4,ge=1,le=32),
+                         denominator:Literal[2,4,8,16]=4)->dict:
+        """New native GP8 six-string lead guitar from a local GP8_TEMPLATE. Each bar is a list of beats. Supply complete bars, including explicit rests."""
+        if not bars: raise ValueError('Supply bars')
+        pitches=STANDARD if tuning_high_first is None else tuning_high_first
+        if len(pitches)!=6 or any(p<0 or p>127 for p in pitches): raise ValueError('Six MIDI pitches required')
+        if not TEMPLATE.is_file():
+            raise ValueError('Set GP8_TEMPLATE to a local one-bar, six-string GP8 guitar template')
+        s=Score(TEMPLATE)
+        if len(s.ts)!=1 or len(s.bars)!=1 or len(tuning(s.ts[0]))!=6:
+            raise ValueError('Expected a single six-string track and one bar')
+        score=one(s.root,'Score')
+        set_text(one(score,'Title'),title)
+        set_text(one(score,'Artist'),artist)
+        tempo_node=one(one(one(s.root,'MasterTrack'),'Automations'),'Automation')
+        set_text(one(tempo_node,'Value'),f'{tempo} 2')
+        if children(tempo_node,'Text'): set_text(one(tempo_node,'Text'),'')
+        staff=one(one(s.ts[0],'Staves'),'Staff')
+        set_text(one(props(staff)['Tuning'],'Pitches'),' '.join(map(str,pitches[::-1])))
+        if children(one(staff,'Properties'),'Name'):
+            set_text(one(one(staff,'Properties'),'Name'),'Standard' if pitches==STANDARD else 'Custom')
+        if pitches==STANDARD:
+            for n in [props(staff).get('TuningFlat'),*children(props(staff)['Tuning'],'Flat')]:
+                if n is None: continue
+                n.parentNode.removeChild(n)
+        master=s.bars[0]
+        set_text(one(master,'Time'),f'{numerator}/{denominator}')
+        s.master.removeChild(master)
+        s.bars=[]
+        for kind in KINDS:
+            group=one(s.root,kind+'s')
+            for node in list(group.childNodes): group.removeChild(node)
+            s.table[kind]={}
+            s.next[kind]=0
+        for mi,beats in enumerate(bars):
+            h=s.master.appendChild(master.cloneNode(True))
+            s.bars.append(h)
+            b,idx=s.new('Bar')
+            set_text(one(h,'Bars'),idx)
+            add(b,'Clef','G2')
+            add(b,'Voices','-1 -1 -1 -1')
+            s.replace(0,mi,0,beats,clone=False)
+        return s.save(output_path)

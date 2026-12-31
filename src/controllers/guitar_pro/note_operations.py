@@ -57,7 +57,10 @@ class NoteOperationsController(GuitarProMixin):
             beat = voice.beats[beat_index]
             
             # Create a new note
+            from guitarpro.models import BeatStatus, NoteType
+            beat.status = BeatStatus.normal
             note = Note(beat)
+            note.type = NoteType.normal
             note.value = fret
             note.string = string
             

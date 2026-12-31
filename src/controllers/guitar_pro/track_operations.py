@@ -24,66 +24,32 @@ class TrackOperationsController(GuitarProMixin):
                 "name": track.name,
                 "index": i,
                 "strings": len(track.strings),
+                "tuning": [s.value for s in track.strings],
+                "channel": track.channel.channel,
                 "instrument": track.channel.instrument,
                 "is_percussion": track.isPercussionTrack
             }
-            for i, track in enumerate(self.current_song.tracks) if not track.isPercussionTrack
+            for i, track in enumerate(self.current_song.tracks)
         ]
-        
-    def get_track_notes(self, track_index: int) -> List[Dict[str, Any]]:
-        """
-        Get all notes from a specific track.
-        
-        Args:
-            track_index (int): Index of the track
-            
-        Returns:
-            list: List of notes with their properties
-        """
-        if self.current_song is None:
-            logger.warning("No song loaded")
-            return []
-            
-        if track_index < 0 or track_index >= len(self.current_song.tracks):
-            logger.warning(f"Invalid track index: {track_index}")
-            return []
-            
-        track = self.current_song.tracks[track_index]
-        notes = []
-        
-        logger.info(f"Extracting notes from track {track_index} ({track.name})")
-        logger.info(f"Track has {len(track.measures)} measures")
-        
-        for measure_index, measure in enumerate(track.measures):
-            logger.info(f"Processing measure {measure_index}")
-            logger.info(f"Measure has {len(measure.voices)} voices")
-            
-            for voice_index, voice in enumerate(measure.voices):
-                logger.info(f"Processing voice {voice_index}")
-                logger.info(f"Voice has {len(voice.beats)} beats")
-                
-                for beat_index, beat in enumerate(voice.beats):
-                    logger.info(f"Processing beat {beat_index}")
-                    logger.info(f"Beat has {len(beat.notes)} notes")
-                    
-                    for note in beat.notes:
-                        note_info = {
-                            "measure": measure_index,
-                            "voice": voice_index,
-                            "beat": beat_index,
-                            "string": note.string,
-                            "value": note.value,
-                            "duration": beat.duration.value,
-                            "is_dotted": beat.duration.isDotted,
-                            "is_rest": beat.duration.isRest,
-                            "has_tie": note.isTiedNote
-                        }
-                        logger.info(f"Found note: {note_info}")
-                        notes.append(note_info)
-        
-        logger.info(f"Total notes found in track: {len(notes)}")
-        return notes
-        
+
+    def get_track_notes(self, track_index):
+        from editor import track_at
+        from utils.json_export import encode
+        track = track_at(self.current_song, track_index)
+        result = []
+        for mi, bar in enumerate(track.measures):
+            for vi, voice in enumerate(bar.voices):
+                for bi, beat in enumerate(voice.beats):
+                    for n in beat.notes or ([None] if beat.status == gp.models.BeatStatus.rest else []):
+                        result.append(dict(measure=mi,voice=vi,beat=bi,
+                            string=n.string if n else None,value=n.value if n else None,
+                            duration=beat.duration.value,is_dotted=beat.duration.isDotted,
+                            is_rest=n is None,has_tie=bool(n and n.type==gp.models.NoteType.tie),
+                            kind=n.type.name if n else 'rest',
+                            effects=encode(n.effect) if n else None,
+                            beat_effects=encode(beat.effect)))
+        return result
+
     def add_track(self, name: str) -> int:
         """
         Add a new track to the song.
@@ -99,20 +65,17 @@ class TrackOperationsController(GuitarProMixin):
             self.current_song = Song()
             self.current_song.title = "New Song"
             
-        # Create a new track with standard guitar tuning - pass the song to the Track constructor
-        track = Track(self.current_song)
-        track.name = name
-        track.channel.instrument = 24  # Acoustic Guitar
-        
-        # Standard guitar tuning (E, A, D, G, B, E)
-        string_tuning = [64, 59, 55, 50, 45, 40]
-        for i, tune in enumerate(string_tuning):
-            string = gp.models.GuitarString(number=i+1, value=tune)
-            track.strings.append(string)
-            
-        self.current_song.tracks.append(track)
-        return len(self.current_song.tracks) - 1
-        
+        song = self.current_song
+        used = {c for t in song.tracks for c in (t.channel.channel,t.channel.effectChannel)}
+        free = [i for i in range(64) if i%16 != 9 and i not in used]
+        if len(free)<2:
+            raise ValueError('No free MIDI channel pair')
+        track = Track(song, number=len(song.tracks)+1, name=name,
+                      channel=gp.models.MidiChannel(free[0],free[1],24))
+        track.measures = [Measure(track,h) for h in song.measureHeaders]
+        song.tracks.append(track)
+        return len(song.tracks)-1
+
     def set_track_properties(self, track_index: int, name: str = None,
                            instrument: int = None, volume: int = None,
                            pan: int = None) -> bool:
@@ -197,7 +160,7 @@ class TrackOperationsController(GuitarProMixin):
                     for beat in voice.beats:
                         for note in beat.notes:
                             # Skip tied notes (they reference the same pitch as a previous note)
-                            if note.isTiedNote:
+                            if note.type == gp.models.NoteType.tie:
                                 continue
                                 
                             # Calculate new fret position based on string and current value

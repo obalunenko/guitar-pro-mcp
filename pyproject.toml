@@ -21,9 +21,11 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
 ]
 dependencies = [
-    "mcp>=0.2.0",
+    "mcp==1.30.0",
     "mido>=1.2.10",
-    "pyguitarpro>=0.7.0",
+    "pyguitarpro==0.11",
+    "attrs>=23.1",
+    "pydantic>=2,<3",
 ]
 
 [project.optional-dependencies]
@@ -35,8 +37,9 @@ dev = [
     "flake8>=6.0",
 ]
 
-[tool.setuptools]
-packages = ["src"]
+[tool.setuptools.packages.find]
+include = ["src", "src.*"]
+
 
 [tool.black]
 line-length = 88
@@ -58,4 +61,4 @@ disallow_incomplete_defs = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-addopts = "-v --cov=src" 
+addopts = "-v"

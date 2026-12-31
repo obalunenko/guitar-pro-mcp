@@ -1,3 +1,50 @@
+# Guitar Pro MCP
+
+This fork of [wegitor/guitar-pro-mcp](https://github.com/wegitor/guitar-pro-mcp) adds native Guitar Pro 8 score editing and RSE effects alongside the PyGuitarPro tools. The server works with files on disk. It does not control playback or update an open Guitar Pro window.
+
+## Run from a checkout
+
+Use Python 3.12 and uv. From the repository root run the following commands.
+
+```sh
+uv sync --python 3.12
+uv run python verify.py
+uv run python guitar_pro_stdio.py
+```
+
+The last command waits for an MCP client on stdio. To register a separate development instance in Codex, run this from the checkout after setup.
+
+```sh
+codex mcp add guitar-pro-dev -- "$PWD/.venv/bin/python" "$PWD/guitar_pro_stdio.py"
+```
+
+## Native GP8 projects
+
+Use absolute paths and a new output filename for each write. Measures, beats, voices and tracks start at zero. String 1 is the highest string.
+
+| Tool | Scope |
+| --- | --- |
+| `create_gp8_score` | Create one six-string electric guitar track from complete bars using a local template |
+| `read_gp8_score` | Inspect notes, rests and effects on a single-staff fretted track |
+| `edit_gp8_notes` | Change frets and strings while keeping existing articulations |
+| `write_gp8_bars` | Replace a whole voice in existing bars, including its previous beat markings |
+| `get_gp8_sounds` | Inspect the RSE chain |
+| `set_gp8_guitar_sound` | Apply the distortion preset or keep other effects and adjust digital delay |
+
+Capo and tied-note pitch edits are unsupported. Edits can leave unused XML entries. The archive limit is 128 MiB uncompressed. For creation, set the server environment variable `GP8_TEMPLATE` to an absolute path to your own blank GP8 file with one six-string electric guitar track, one bar and one tempo automation. Alternatively use `src/template.gp` in a checkout. The template is local and excluded from version control. New scores inherit its sound chain, metadata and embedded assets. Use a dedicated clean template. Reading and editing existing scores require no template.
+
+## Legacy projects
+
+Use `load_guitar_pro` and `save_guitar_pro` with .gp3, .gp4 or .gp5 files. The session keeps one active score. Use `add_gp_notes` for an atomic batch and `set_gp_tuning` for string pitches. JSON uses the gp-score-1 schema. MIDI export is basic and may omit rests, percussion and tempo changes.
+
+## Verification
+
+`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the 43 registered tools. Review exported scores in Guitar Pro before relying on playback.
+
+## Upstream documentation
+
+The following reference is retained for the original server. The setup and format guidance above takes precedence for this fork.
+
 # Guitar Pro MCP Server
 
 A Message Control Protocol (MCP) server for manipulating Guitar Pro files. This server provides a set of tools for opening, modifying, and saving Guitar Pro files through a standardized interface.

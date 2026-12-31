@@ -35,43 +35,10 @@ class SongOperationsController(TrackOperationsController, MeasureOperationsContr
         Returns:
             bool: True if successful
         """
-        try:
-            # Print debug info
-            print(f"Creating new song: {title} by {artist}")
-            
-            # Create a new song instance
-            self.current_song = Song()
-            self.current_song.title = title
-            self.current_song.artist = artist
-            
-            # Print debug info
-            print("Song instance created successfully")
-            
-            # Add a default track with 6 strings (standard guitar)
-            print("Adding track...")
-            track_index = self.add_track("Guitar")
-            print(f"Track added at index {track_index}")
-            
-            # Add a default measure header and measure
-            # This is necessary for a valid Guitar Pro song
-            print("Adding measure header...")
-            measure_index = self.add_measure_header()
-            print(f"Measure header added at index {measure_index}")
-            
-            # Set default tempo (120 BPM)
-            self.current_song.tempo = 120
-            print("Tempo set to 120 BPM")
-            
-            # Verify the song structure
-            print(f"Song has {len(self.current_song.tracks)} tracks and {len(self.current_song.measureHeaders)} measure headers")
-            
-            return True
-        except Exception as e:
-            import traceback
-            print(f"Error creating new song: {e}")
-            traceback.print_exc()
-            return False
-            
+        self.current_song = Song(title=title, artist=artist, tempo=120)
+        self.current_song.tracks[0].name = "Guitar"
+        return True
+
     def set_song_properties(self, title: str = None, artist: str = None, 
                            album: str = None, tempo: int = None) -> bool:
         """
