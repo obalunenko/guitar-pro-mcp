@@ -79,6 +79,10 @@ async def test(d):
         await call("retune_track",source=plain,apply=True,output_path=tuned,tuning_high_first=[63,58,54,49,44,39,34])
         ret=await call("get_measures",source=tuned)
         assert len(ret["tuning"])==7 and ret["frames"][0]["notes"][0]["midi"]==69
+        xml=str(d/"native.musicxml")
+        await call("export_musicxml",source=tuned,output_path=xml)
+        await call("import_musicxml",file_path=xml)
+        assert (await call("get_measures"))["frames"]==ret["frames"]
         await call('create_gp8_score',output_path=a,bars=bars,fail=True)
         # Native RSE tools use the same temporary template as the notation tests.
         def gpfile(name):
