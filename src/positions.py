@@ -125,3 +125,30 @@ def register_positions(mcp,c):
                 source:str|None=None,output_path:str|None=None)->dict[str,object]:
         """Preview exact-pitch fingerings. Apply to legacy session or new native GP8 output_path."""
         return Part(c,track_index,source).position(strategy,apply,output_path)
+
+    @mcp.tool('retune_track')
+    def retune(tuning_high_first:list[int],track_index:int=0,fret_count:int|None=None,
+               strategy:Strategy='phrase_aware',apply:bool=False,source:str|None=None,
+               output_path:str|None=None)->dict[str,object]:
+        """Change strings and frets without dropping notes or shifting octaves. Preview by default."""
+        import guitarpro.models as g
+        from gp8 import prop
+        from gp8_project import put
+        p=Part(c,track_index,source)
+        limit=p.limit if fret_count is None else fret_count
+        if not 1<=len(tuning_high_first)<=(12 if source else 7) or not 1<=limit<=36:
+            raise ValueError('Invalid string or fret count')
+        if any(not 0<=x<=127 for x in tuning_high_first):
+            raise ValueError('Expected MIDI pitches')
+        if any(n.locked for b in p.frames for n in b.notes):
+            raise ValueError('Inspect harmonics, slides, grace notes and trills before retuning')
+        old=p.open
+        p.open,p.limit=tuning_high_first,limit
+        if source:
+            put(props(p.staff)['Tuning'],'Pitches',' '.join(map(str,p.open[::-1])))
+            put(one(p.staff,'Properties'),'Name','Custom')
+            prop(p.staff,'FretCount','Number',limit)
+        else:
+            p.track.strings=[g.GuitarString(i,x) for i,x in enumerate(p.open,1)]
+            p.track.fretCount=limit
+        return dict(p.position(strategy,apply,output_path),previous=old,tuning=p.open,fret_count=limit)
