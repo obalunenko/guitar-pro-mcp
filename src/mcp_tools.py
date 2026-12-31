@@ -1,3 +1,4 @@
+from rse_engine import register_engine
 from gp8_project import register_project
 from project_io import register_exports
 from gp8 import register_gp8
@@ -89,6 +90,7 @@ def setup_mcp_tools(mcp: MCPServer, controller) -> None:
 
     register(mcp, controller)
     register_rse(mcp)
+    register_engine(mcp)
     register_gp8(mcp)
     register_project(mcp)
     register_exports(mcp)
