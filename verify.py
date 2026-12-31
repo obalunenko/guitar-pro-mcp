@@ -56,7 +56,7 @@ async def test(d):
             assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
         off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
         assert off[0]['effects']==info[0]['effects'][:3]
-        assert len(tools)==73
+        assert len(tools)==76
         a,b,c=[str(d/f'{x}.gp') for x in 'abc']
         bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
                {'notes':[{'string':1,'fret':6,'tapping':True}]},
@@ -82,6 +82,24 @@ async def test(d):
         assert (await call("score_versions",action="compare",file_path=a,other_path=capo))["diff"]
         await call("practice_track",source=a,action="exercise",count=1,repeats=3,output_path=str(d/"loop.gp"))
         if os.getenv("TEST_ALPHATAB"):
+            import subprocess as sp
+            wav=str(d/'render.wav')
+            await call('export_preview',source=a,output_path=wav)
+            await call('export_preview',source=a,output_path=str(d/'tab.pdf'))
+            assert (d/'tab.pdf').read_bytes().startswith(b'%PDF')
+            analysis=await call('analyze_audio',file_path=wav,bpm=96,first_beat=0)
+            assert analysis['bar_seconds'][:2]==[0,2.5]
+            from importlib.util import find_spec
+            if find_spec('imageio_ffmpeg'):
+                mp3=str(d/'render.mp3')
+                await call('export_preview',source=a,output_path=mp3)
+                await call('analyze_audio',file_path=mp3,bpm=96)
+            bg=str(d/'backing.gp')
+            await call('add_gp8_backing',file_path=a,audio_path=wav,output_path=bg,
+                       bpm=96,bar_seconds=[.2,2.7])
+            inspected=json.loads(sp.check_output(['node','src/gp_backend/convert.mjs',bg,'inspect']))
+            assert inspected['audio']==Path(wav).stat().st_size and inspected['sync']==[200,2700],inspected
+            print('Backing track, sync, preview and analysis OK')
             converted=str(d/"convert.gp")
             await call("convert_to_gp8",file_path=a,output_path=converted)
             assert (await call("get_gp8_project",file_path=converted))["bars"][1]["time"]=="4/4"
@@ -397,6 +415,6 @@ async def test(d):
             assert native['bars'][0]['beats']==['C','F','G','C']
             assert native['bars'][0]['chord'] is None
             print('music21 GP5/GP8 OK')
-        print('GP upgrade OK: 73 tools, 2 tracks, 27 effects, GP5/JSON, validation')
+        print('GP upgrade OK: 76 tools, 2 tracks, 27 effects, GP5/JSON, validation')
 with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(asyncio.wait_for(test(Path(tmp)),60))
