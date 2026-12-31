@@ -469,7 +469,11 @@ string. Omit `source` for the in-memory legacy session. Pass a native GP8
 - `suggest_fingering` and `retune_track` preview changes. Pass `apply=true` to commit.
   Choose lowest_fret, highest_string, lowest_string, stay_in_position or phrase_aware.
   The search keeps up to 24 shapes per beat. Merge overlapping voices first.
-  No octave substitution or note removal. Retuning rejects trills, slides and harmonics.
+  The default `mode="preserve_pitch"` keeps pitch and rejects trills, slides and harmonics.
+  Use `mode="preserve_fingering"` to keep every string and fret, including open
+  strings. Keep the same number of strings. For E standard to Eb standard pass
+  `tuning_high_first=[63,58,54,49,44,39]`. For Drop D pass `[64,59,55,50,45,38]`.
+  The preview reports old and new fretted MIDI pitches. Only the selected track changes.
 - `arrange_track` actions duplicate, rhythm, split and split_parts create new tracks.
   Split extracts the highest note by default. Split_parts moves single-note beats.
   Monophonic retains the highest note per selected beat. Select notes with strings,
