@@ -28,3 +28,16 @@ class LegacySave(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.save_file(path)
             self.assertEqual(path.read_bytes(), original)
+
+    def test_only_program_changes_reset_rse(self):
+        from controllers.guitar_pro.track_operations import TrackOperationsController
+        c = TrackOperationsController()
+        c.current_song = g.Song()
+        t = c.current_song.tracks[0]
+        t.useRSE = True
+        original = t.rse
+        c.set_track_properties(0, name="Lead")
+        self.assertIs(t.rse, original)
+        c.set_track_properties(0, instrument=(t.channel.instrument + 1) % 128)
+        self.assertFalse(t.useRSE)
+        self.assertIsNot(t.rse, original)
