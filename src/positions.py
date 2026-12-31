@@ -1,6 +1,7 @@
 """Read a legacy session or a native project into timed fretboard frames."""
 from copy import deepcopy
 from fractions import Fraction
+from typing import Literal
 from editor import track_at
 from gp8 import Score, VALUES, tuning, pitch, props, value, children, one
 from fretboard import Frame, Hit, Strategy, solve, issues
@@ -85,6 +86,34 @@ class Part:
                 raise ValueError('Save the legacy session separately')
             self.c.current_song=self.song
 
+    def keep_fingering(self,old,apply,out):
+        """Update absolute pitches only. Legacy notes already store relative frets."""
+        from gp8_project import put
+        changes=[]
+        for b in self.frames:
+            for n in b.notes:
+                base=self.open[n.string-1]
+                midi=base+n.fret
+                if not 0<=n.fret<=self.limit or not 0<=midi<=127:
+                    raise ValueError(f'Fret or pitch outside range in measure {b.measure}')
+                if self.score:
+                    if children(n.raw,'Trill'):
+                        fret=int(value(n.raw,'Trill'))-old[n.string-1]
+                        if not 0<=fret<=self.limit or base+fret>127:
+                            raise ValueError('Trill outside range')
+                        put(n.raw,'Trill',base+fret)
+                    pitch(n.raw,self.track,n.string,n.fret)
+                else:
+                    for effect in (n.raw.effect.trill,n.raw.effect.grace):
+                        if effect and (effect.fret>self.limit or base+effect.fret>127):
+                            raise ValueError('Trill or grace note outside range')
+                if n.midi!=midi:
+                    changes.append(dict(measure=b.measure,voice=b.voice,beat=b.beat,
+                        string=n.string,fret=n.fret,old_midi=n.midi,midi=midi))
+        if apply:
+            self.publish(out)
+        return dict(status='success',changes=changes,applied=apply)
+
     def position(self,strategy,apply,out):
         before=issues(self.frames,len(self.open),5,7)
         path=solve(self.frames,self.open,self.limit,strategy)
@@ -129,8 +158,9 @@ def register_positions(mcp,c):
     @mcp.tool('retune_track')
     def retune(tuning_high_first:list[int],track_index:int=0,fret_count:int|None=None,
                strategy:Strategy='phrase_aware',apply:bool=False,source:str|None=None,
-               output_path:str|None=None)->dict[str,object]:
-        """Change strings and frets without dropping notes or shifting octaves. Preview by default."""
+               output_path:str|None=None,
+               mode:Literal['preserve_pitch','preserve_fingering']='preserve_pitch')->dict[str,object]:
+        """Preview a new tuning. preserve_pitch moves notes, preserve_fingering keeps strings and frets and changes pitch."""
         import guitarpro.models as g
         from gp8 import prop
         from gp8_project import put
@@ -140,7 +170,9 @@ def register_positions(mcp,c):
             raise ValueError('Invalid string or fret count')
         if any(not 0<=x<=127 for x in tuning_high_first):
             raise ValueError('Expected MIDI pitches')
-        if any(n.locked for b in p.frames for n in b.notes):
+        if mode=='preserve_fingering' and len(tuning_high_first)!=len(p.open):
+            raise ValueError('Keeping fingering requires the same string count')
+        if mode=='preserve_pitch' and any(n.locked for b in p.frames for n in b.notes):
             raise ValueError('Inspect harmonics, slides, grace notes and trills before retuning')
         old=p.open
         p.open,p.limit=tuning_high_first,limit
@@ -151,4 +183,6 @@ def register_positions(mcp,c):
         else:
             p.track.strings=[g.GuitarString(i,x) for i,x in enumerate(p.open,1)]
             p.track.fretCount=limit
-        return dict(p.position(strategy,apply,output_path),previous=old,tuning=p.open,fret_count=limit)
+        result=(p.keep_fingering(old,apply,output_path) if mode=='preserve_fingering'
+                else p.position(strategy,apply,output_path))
+        return dict(result,mode=mode,previous=old,tuning=p.open,fret_count=limit)

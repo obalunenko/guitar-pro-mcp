@@ -72,6 +72,33 @@ async def test(d):
         await call("arrange_track",action="split",source=a,output_path=split)
         assert (await call("get_measures",source=split,track_index=1))["frames"][0]["notes"][0]["midi"]==69
         assert not (await call("get_measures",source=split))["frames"][0]["notes"]
+        eb=str(d/"fixed.gp")
+        fixed=dict(mode="preserve_fingering",tuning_high_first=[63,58,54,49,44,39])
+        preview=await call("retune_track",source=a,output_path=eb,**fixed)
+        assert preview["changes"] and not Path(eb).exists()
+        assert all(x["midi"]==x["old_midi"]-1 for x in preview["changes"])
+        await call("retune_track",source=a,output_path=eb,apply=True,**fixed)
+        original=(await call("read_gp8_score",file_path=a))["beats"]
+        shifted_beats=(await call("read_gp8_score",file_path=eb))["beats"]
+        for beat in original:
+            for note in beat["notes"]:
+                note["midi"]-=1
+        assert original==shifted_beats
+        await call("create_guitar_part",tab="6:0+1:3 5:2",apply=True)
+        old_frames=(await call("get_measures"))["frames"]
+        await call("retune_track",**fixed)
+        assert (await call("get_measures"))["frames"]==old_frames
+        await call("retune_track",apply=True,mode="preserve_fingering",tuning_high_first=[64,59,55,50,45,38])
+        dropped=str(d/"drop.gp5")
+        await call("save_guitar_pro",file_path=dropped)
+        await call("load_guitar_pro",file_path=dropped)
+        drop=(await call("get_measures"))["frames"]
+        def tab_positions(frames):
+            return sorted((b['beat'],n['string'],n['fret'],n['midi']) for b in frames for n in b['notes'])
+        assert tab_positions(drop)==[(0,1,3,67),(0,6,0,38),(1,5,2,47)]
+        await call("retune_track",apply=True,mode="preserve_fingering",tuning_high_first=[64]*5,fail=True)
+        assert (await call("get_measures"))["frames"]==drop
+        print("Fixed fingering GP5/GP8 OK")
         tuned=str(d/"seven.gp")
         await call("retune_track",source=a,fail=True,apply=True,output_path=tuned,tuning_high_first=[64,59,55,50,45,40])
         plain=str(d/"plain.gp")
