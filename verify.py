@@ -94,6 +94,53 @@ async def test(d):
             assert any(m.type=='note_on' and m.note==71 and m.velocity for m in mid.tracks[1])
             assert any(m.type=='set_tempo' and round(mido.tempo2bpm(m.tempo))==132 for m in mid)
         print('GP8 project OK')
+        technique=str(d/'technique.gp')
+        def note(**kw):
+            return dict(string=1,fret=5,**kw)
+        triplet=dict(duration=8,tuplet=dict(num=3,den=2),notes=[note()])
+        parts=[
+            [dict(grace='BeforeBeat',duration=16,notes=[note(legato=True)]),
+             dict(**triplet,pick='Down'),dict(**triplet,pick='Up'),triplet,
+             dict(notes=[note(bend_curve=dict(start=2,middle=2,end=0,offset1=20,offset2=50))]),
+             dict(whammy=dict(middle=-3,end=-6),notes=[note()]),
+             dict(notes=[note(tie='start')])],
+            [dict(notes=[note(tie='end')]),dict(notes=[note(trill_fret=7)]),
+             dict(notes=[note(vibrato='Wide')],tremolo_picking=16),
+             dict(brush='Down',notes=[note(),dict(string=2,fret=5)])]]
+        for bad in [dict(notes=[note(tie='start')]),dict(notes=[note(tie='end')]),
+                    dict(notes=[note(bend_curve=dict(middle=1,offset1=90,offset2=30))]),
+                    dict(notes=[note()],grace='OnBeat')]:
+            await call('write_gp8_bars',file_path=project,output_path=technique,track_index=1,
+                       bars=[[dict(duration=1,**bad)]],fail=True)
+            assert not Path(technique).exists()
+        await call('write_gp8_bars',file_path=project,output_path=technique,track_index=1,bars=parts)
+        seq=(await call('read_gp8_score',file_path=technique,track_index=1))['beats']
+        assert seq[0]['grace']=='BeforeBeat' and seq[1]['tuplet']=={'num':'3','den':'2'}
+        assert [b['pick'] for b in seq[1:3]]==['Down','Up']
+        assert float(seq[4]['notes'][0]['effects']['BendOriginValue'])==100
+        assert float(seq[5]['whammy']['destinationValue'])==-300
+        assert seq[6]['notes'][0]['tie']['origin']=='true' and seq[7]['notes'][0]['tie']['destination']=='true'
+        assert seq[8]['notes'][0]['marks']['Trill']=='70'
+        assert seq[9]['tremolo']=='1/4' and seq[9]['notes'][0]['marks']['Vibrato']=='Wide'
+        assert seq[10]['brush']=='Down'
+        assert (await call('read_gp8_score',file_path=technique))['beats']==before['beats']
+        if os.getenv('TEST_ALPHATAB'):
+            import subprocess
+            await call('export_gp_to_midi',file_path=technique,output_path=str(d/'tech.mid'))
+        variants=str(d/'variants.gp')
+        kinds=['Natural','Artificial','Pinch','Tap','Semi']
+        slides=['into_below','into_above','out_down','out_up','pick_down','pick_up','shift','legato']
+        techniques=[dict(duration=16,notes=[dict(string=1,fret=12,harmonic=h)]) for h in kinds]
+        techniques.extend(dict(duration=16,notes=[note(slide=k)]) for k in slides)
+        techniques.extend([dict(duration=16,notes=[note(palm_mute=True)]),
+                           dict(duration=16,notes=[note(tapping=True)]),
+                           dict(duration=16,notes=[note(bend_curve=dict(middle=2,end=0))])])
+        await call('create_gp8_score',output_path=variants,bars=[techniques])
+        variant_beats=(await call('read_gp8_score',file_path=variants))['beats']
+        assert [b['notes'][0]['effects']['HarmonicType'] for b in variant_beats[:5]]==kinds
+        if os.getenv('TEST_ALPHATAB'):
+            subprocess.run(['node','tests/check_gp8.cjs',technique,variants],check=True)
+        print('GP8 techniques OK')
         if os.getenv("TEST_ALPHATAB"):
             import mido
             midi = d / "export.mid"
