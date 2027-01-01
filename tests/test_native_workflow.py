@@ -159,3 +159,22 @@ class Workflow(unittest.TestCase):
         self.assertIsNone(mono['key'])
         chord = signal*sum(np.sin(2*np.pi*f*t) for f in (261.63,329.63,392,493.88))
         self.assertEqual(audio_analysis.analyze(chord,key_estimate)['chords'][0]['chord'],'Cmaj7')
+
+class InstrumentTest(unittest.TestCase):
+    def test_profile_pitches_in_alphatab(self):
+        import io
+        registry = Registry()
+        gp8.register_gp8(registry)
+        with tempfile.TemporaryDirectory() as folder, patch.object(gp8,'TEMPLATE',Path(folder)/'missing'), patch.dict(os.environ,GP_MCP_HOME=folder):
+            os.environ.pop('GP8_TEMPLATE',None)
+            for instrument, (_,_,pitches) in gp8.INSTRUMENTS.items():
+                with self.subTest(instrument=instrument):
+                    path = str(Path(folder)/(instrument+'.gp'))
+                    note = gp8.Note8(string=len(pitches),fret=0)
+                    registry.create_gp8_score(path, [[gp8.Beat8(duration=1, notes=[note])]],
+                                              instrument=instrument, tempo=120,numerator=4)
+                    score = gp8.Score(path)
+                    self.assertEqual(score.describe(0,0,1)['tuning'],pitches)
+                    raw = subprocess.check_output(['node', str(SRC/'gp_backend/midi.mjs'),path])
+                    midi = mido.MidiFile(file=io.BytesIO(raw))
+                    self.assertEqual([n.note for n in midi if n.type=='note_on' and n.velocity], [pitches[-1]])

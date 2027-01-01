@@ -84,7 +84,7 @@ class StdioTest(unittest.TestCase):
         self.assertIn("tools", initialized["capabilities"])
         request("notifications/initialized")
         tools = request("tools/list", {})["tools"]
-        self.assertEqual(len(tools), 77)
+        self.assertEqual(len(tools), 79)
         self.assertTrue(all("ctx" not in tool["inputSchema"]["properties"] for tool in tools))
 
         call("get_song_info", expected="error")
@@ -177,7 +177,7 @@ class StdioTest(unittest.TestCase):
         imported = call("import_midi", file_path=midi, track_indices=pitched)
         self.assertEqual(imported["tracks"], 1)
         self.assertEqual(called | {
-            "export_preview","analyze_audio","add_gp8_backing",
+            "compact_gp8_score","edit_gp8_backing","export_preview","analyze_audio","add_gp8_backing",
             "copy_gp8_sound","import_gp8_effects",
             "convert_to_gp8",
             "practice_track","set_capo","score_versions",

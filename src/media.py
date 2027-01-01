@@ -1,5 +1,7 @@
 """Local GP8 backing track alignment and score previews."""
 from pathlib import Path
+from typing import Literal
+from rse import set_text, text
 from fractions import Fraction
 import json
 import tempfile
@@ -18,6 +20,34 @@ from project_io import staged, audio_features, write_project
 def attach(s,path,out,marks,bpm,offset):
     if audio_features(s.path,s.doc) or Path(out).suffix.lower()!='.gp':
         raise ValueError('Choose a project without backing audio and a fresh .gp destination')
+    name='Content/Assets/backing-track'+Path(path).suffix.lower()
+    assets=group(s.root,'Assets')
+    used={a.getAttribute('id') for a in children(assets,'Asset')}
+    key=next(str(i) for i in range(len(used)+1) if str(i) not in used)
+    asset=add(assets,'Asset',id=key)
+    add(asset,'OriginalFilePath',Path(path).name)
+    add(asset,'EmbeddedFilePath',name)
+    backing=add(s.root,'BackingTrack')
+    s.root.insertBefore(backing,assets)
+    for k,v in [('IconId',21),('Color','0 0 0'),('Name','Backing'),('ShortName','Audio'),
+                ('PlaybackState','Default'),('Enabled','true'),('Source','Local'),('AssetId',key),
+                ('Filter',6),('FramesPerPixel',400),('FramePadding',0),
+                ('Semitones',0),('Cents',0)]:
+        add(backing,k,v)
+    params=['0.5']*16
+    params[9],params[12]='0','0.8'
+    add(add(backing,'ChannelStrip'),'Parameters',' '.join(params))
+    marks = synchronize(s,backing,path,marks,bpm,offset)
+    def verify(temp):
+        Score(temp)
+        with ZipFile(temp) as archive:
+            if archive.read(name)!=Path(path).read_bytes():
+                raise ValueError('Backing track verification failed')
+    write_project(s.path,out,s.doc,verify,assets={name:Path(path)})
+    return dict(status='success',path=out,bar_seconds=marks)
+
+
+def synchronize(s,backing,path,marks,bpm,offset):
     if not 35<=bpm<=260 or not offset>=0:
         raise ValueError('Invalid BPM or offset')
     duration=len(decode(path))/RATE
@@ -36,24 +66,11 @@ def attach(s,path,out,marks,bpm,offset):
     if len(marks)!=len(order) or not all(0<=x<duration for x in marks) or any(
             a>=b for a,b in zip(marks,marks[1:])):
         raise ValueError('Supply one increasing start time in seconds per played measure including repeats within audio duration')
-    name='Content/Assets/backing-track'+Path(path).suffix.lower()
-    assets=group(s.root,'Assets')
-    used={a.getAttribute('id') for a in children(assets,'Asset')}
-    key=next(str(i) for i in range(len(used)+1) if str(i) not in used)
-    asset=add(assets,'Asset',id=key)
-    add(asset,'OriginalFilePath',Path(path).name)
-    add(asset,'EmbeddedFilePath',name)
-    backing=add(s.root,'BackingTrack')
-    s.root.insertBefore(backing,assets)
-    for k,v in [('IconId',21),('Color','0 0 0'),('Name','Backing'),('ShortName','Audio'),
-                ('PlaybackState','Default'),('Enabled','true'),('Source','Local'),('AssetId',key),
-                ('Filter',6),('FramesPerPixel',400),('FramePadding',-round(marks[0]*44100)),
-                ('Semitones',0),('Cents',0)]:
-        add(backing,k,v)
-    params=['0.5']*16
-    params[9],params[12]='0','0.8'
-    add(add(backing,'ChannelStrip'),'Parameters',' '.join(params))
+    set_text(one(backing, 'FramePadding'),str(-round(marks[0]*44100)))
     autos=group(one(s.root,'MasterTrack'),'Automations')
+    for event in children(autos,'Automation'):
+        if value(event,'Type')=='SyncPoint':
+            autos.removeChild(event)
     original=next((value(a,'Value').split()[0] for a in children(autos,'Automation')
                    if value(a,'Type')=='Tempo'),bpm)
     occurrences = {}
@@ -69,13 +86,65 @@ def attach(s,path,out,marks,bpm,offset):
         for k,v in [('BarIndex',i),('BarOccurrence',occurrence),('ModifiedTempo',speed),('OriginalTempo',original),
                     ('FrameOffset',round((t-marks[0])*44100))]:
             add(data,k,v)
-    def verify(temp):
-        Score(temp)
-        with ZipFile(temp) as archive:
-            if archive.read(name)!=Path(path).read_bytes():
-                raise ValueError('Backing track verification failed')
-    write_project(s.path,out,s.doc,verify,assets={name:Path(path)})
-    return dict(status='success',path=out,bar_seconds=marks)
+    return marks
+
+
+def edit_backing(s, action, out, path, marks, bpm, offset):
+    backing = one(s.root, 'BackingTrack')
+    key = value(backing, 'AssetId')
+    assets = one(s.root, 'Assets')
+    matches = [a for a in children(assets,'Asset') if a.getAttribute('id') == key]
+    if len(matches) != 1:
+        raise ValueError('Expected one backing asset')
+    asset = matches[0]
+    name = value(asset,'EmbeddedFilePath')
+    ext = Path(value(asset,'OriginalFilePath')).suffix.lower()
+    if not name.startswith('Content/Assets/') or ext not in ('.mp3','.wav'):
+        raise ValueError('Use embedded WAV or MP3')
+    autos = one(one(s.root,'MasterTrack'),'Automations')
+    points = [a for a in children(autos,'Automation') if value(a,'Type')=='SyncPoint']
+    with ZipFile(s.path) as archive:
+        audio = archive.read(name)
+    if action == 'inspect':
+        padding = int(value(backing,'FramePadding','0'))
+        return dict(status='success', name=value(asset,'OriginalFilePath'), bytes=len(audio),
+                    bar_seconds=[(int(value(one(a,'Value'),'FrameOffset'))-padding)/44100 for a in points])
+    if not out or Path(out).suffix.lower() != '.gp':
+        raise ValueError('Supply a new .gp output')
+    if action == 'resync':
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/('original'+ext)
+            source.write_bytes(audio)
+            times = synchronize(s,backing,source,marks,bpm,offset)
+        return dict(s.save(out), bar_seconds=times)
+    if (sum(text(n)==key for n in s.root.getElementsByTagName('AssetId')) != 1
+            or sum(text(n)==name for n in s.root.getElementsByTagName('EmbeddedFilePath')) != 1):
+        raise ValueError('Backing asset is shared')
+    replacements = {}
+    times = []
+    if action == 'detach':
+        for event in points:
+            autos.removeChild(event)
+        assets.removeChild(asset)
+        s.root.removeChild(backing)
+    elif action == 'replace' and path:
+        source = Path(path).resolve()
+        times = synchronize(s,backing,source,marks,bpm,offset)
+        new_name = 'Content/Assets/backing-track'+source.suffix.lower()
+        set_text(one(asset,'EmbeddedFilePath'),new_name)
+        set_text(one(asset,'OriginalFilePath'),source.name)
+        for stale in children(asset,'OriginalFileSha1'):
+            asset.removeChild(stale)
+        replacements[new_name] = source
+    else:
+        raise ValueError('Supply replacement audio')
+    def verify(result):
+        Score(result)
+        with ZipFile(result) as archive:
+            if any(archive.read(k) != v.read_bytes() for k,v in replacements.items()):
+                raise ValueError('Backing verification failed')
+    write_project(s.path,out,s.doc,verify,assets=replacements,remove_assets=(name,))
+    return dict(status='success',path=out,bar_seconds=times)
 
 
 def backend_output(path, mode):
@@ -133,6 +202,13 @@ def register_media(mcp,c):
                         offset_seconds:float=0,bar_seconds:list[float]|None=None)->dict:
         """Embed local MP3/WAV with one sync point per played bar including repeats. Supply the first downbeat or explicit bar times."""
         return attach(Score(file_path),audio_path,output_path,bar_seconds,bpm,offset_seconds)
+
+    @mcp.tool()
+    def edit_gp8_backing(file_path:str, action:Literal['inspect','resync','replace','detach'],
+                         output_path:str|None=None, audio_path:str|None=None, bpm:float=120,
+                         offset_seconds:float=0, bar_seconds:list[float]|None=None)->dict:
+        """Inspect or edit a single embedded track. Resync keeps the audio intact. Replace needs audio_path. Writes require a new .gp."""
+        return edit_backing(Score(file_path),action,output_path,audio_path,bar_seconds,bpm,offset_seconds)
 
     @mcp.tool()
     def export_preview(output_path:str,source:str|None=None,track_index:int=0,backing_volume:float=0)->dict:

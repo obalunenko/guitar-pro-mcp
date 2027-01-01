@@ -78,7 +78,7 @@ async def verify(d, stderr, diagnostics):
             assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
         off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
         assert off[0]['effects']==info[0]['effects'][:3]
-        assert len(tools)==77
+        assert len(tools)==79
         a,b,c=[str(d/f'{x}.gp') for x in 'abc']
         bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
                {'notes':[{'string':1,'fret':6,'tapping':True}]},
@@ -101,6 +101,9 @@ async def verify(d, stderr, diagnostics):
         marked=str(d/"marked.gp")
         await call("practice_track",source=a,action="annotate",output_path=marked)
         assert (await call("read_gp8_score",file_path=marked))["beats"][0]["pick"]=="Down"
+        compact=str(d/'compact.gp')
+        assert (await call('compact_gp8_score',file_path=marked,output_path=compact))['removed']['Note']>0
+        assert (await call('read_gp8_score',file_path=compact))['beats']==(await call('read_gp8_score',file_path=marked))['beats']
         capo=str(d/"capo.gp")
         await call("set_capo",source=a,output_path=capo,fret=2)
         assert (await call("get_measures",source=capo))["frames"][0]["notes"][0]["midi"]==71
@@ -124,6 +127,15 @@ async def verify(d, stderr, diagnostics):
                        bpm=96,bar_seconds=[.2,2.7])
             inspected=json.loads(sp.check_output(['node','src/gp_backend/convert.mjs',bg,'inspect']))
             assert inspected['audio']==Path(wav).stat().st_size and inspected['sync']==[200,2700],inspected
+            sync=str(d/'realigned.gp')
+            await call('edit_gp8_backing',file_path=bg,action='resync',output_path=sync,bpm=96,offset_seconds=.1)
+            assert (await call('edit_gp8_backing',file_path=sync,action='inspect'))['bar_seconds']==[.1,2.6]
+            swapped=str(d/'swapped.gp')
+            await call('edit_gp8_backing',file_path=sync,action='replace',audio_path=wav,output_path=swapped,bpm=96)
+            clean=str(d/'clean.gp')
+            await call('edit_gp8_backing',file_path=swapped,action='detach',output_path=clean)
+            assert not (await call('read_gp8_score',file_path=clean))['audio_features']
+            await call('edit_gp8_timeline',file_path=clean,action='insert',index=1,count=1,output_path=str(d/'long.gp'))
             print('Backing track, sync, preview and analysis OK')
             converted=str(d/"convert.gp")
             await call("convert_to_gp8",file_path=a,output_path=converted)
@@ -465,6 +477,6 @@ async def verify(d, stderr, diagnostics):
             assert native['bars'][0]['beats']==['C','F','G','C']
             assert native['bars'][0]['chord'] is None
             print('music21 GP5/GP8 OK')
-        print('GP upgrade OK: 77 tools, 2 tracks, 27 effects, GP5/JSON, validation')
+        print('GP upgrade OK: 79 tools, 2 tracks, 27 legacy effects, GP5/JSON, validation')
 with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(asyncio.wait_for(test(Path(tmp)),60))
