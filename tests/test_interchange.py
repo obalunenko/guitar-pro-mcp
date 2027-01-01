@@ -33,3 +33,20 @@ class MusicXML(unittest.TestCase):
             self.assertEqual([b.data() for b in q.frames],[b.data() for b in p.frames])
             with self.assertRaises(FileExistsError):
                 export_part(p,xml)
+
+    def test_compressed_articulations(self):
+        song = g.Song()
+        voice = song.tracks[0].measures[0].voices[0]
+        beat = g.Beat(voice,duration=g.Duration(1),status=g.BeatStatus.normal)
+        voice.beats.append(beat)
+        note = g.Note(beat,string=1,value=3,type=g.NoteType.normal)
+        beat.notes.append(note)
+        attrs = ('hammer','letRing','ghostNote','accentuatedNote','staccato')
+        for attr in attrs:
+            setattr(note.effect,attr,True)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/'score.mxl'
+            export_part(Part(SimpleNamespace(current_song=song),0),path)
+            loaded = read_part(path,0)
+            restored = loaded.tracks[0].measures[0].voices[0].beats[0].notes[0]
+            self.assertTrue(all(getattr(restored.effect,k) for k in attrs))

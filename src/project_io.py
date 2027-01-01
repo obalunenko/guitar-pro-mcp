@@ -38,16 +38,18 @@ def audio_features(path, doc):
     return result
 
 
-def write_project(source, target, doc, verify, assets=None, *, track_history=True):
+def write_project(source, target, doc, verify, assets=None, *, track_history=True, remove_assets=()):
     payload = doc.toxml(encoding="utf-8")
     with staged(target) as temp:
         with ZipFile(source) as src, ZipFile(temp, "x") as out:
             out.comment = src.comment
             for entry in src.infolist():
+                if entry.filename in remove_assets:
+                    continue
                 data = payload if entry.filename == "Content/score.gpif" else src.read(entry)
                 out.writestr(entry, data)
             for name, path in (assets or {}).items():
-                if name in src.namelist():
+                if name in src.namelist() and name not in remove_assets:
                     raise ValueError("Asset already exists")
                 out.write(path, name)
         with ZipFile(temp) as archive:

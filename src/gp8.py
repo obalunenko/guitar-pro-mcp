@@ -14,6 +14,16 @@ TEMPLATE = Path(os.environ.get('GP8_TEMPLATE', Path(__file__).with_name('templat
 VALUES = {1:'Whole',2:'Half',4:'Quarter',8:'Eighth',16:'16th',32:'32nd',64:'64th'}
 KINDS = ('Bar','Voice','Beat','Note','Rhythm')
 STANDARD = [64,59,55,50,45,40]
+INSTRUMENTS = {
+    'electric': ('Electric Guitar', 29, STANDARD),
+    'seven': ('7-string Guitar', 29, STANDARD + [35]),
+    'eight': ('8-string Guitar', 29, STANDARD + [35,30]),
+    'bass': ('Electric Bass', 33, [43,38,33,28]),
+    'bass5': ('5-string Bass', 33, [43,38,33,28,23]),
+    'acoustic': ('Steel Guitar', 25, STANDARD),
+    'classical': ('Nylon Guitar', 24, STANDARD),
+    'banjo': ('Banjo', 105, [62,59,55,50,67]),
+}
 
 
 def add(parent, tag, value=None, **attrs):
@@ -409,6 +419,33 @@ class Score:
                 pending=origins
         if pending: raise ValueError('Tie has no destination')
 
+    def compact(self):
+        """Trace shared GPIF graph from every staff and voice without renumbering IDs."""
+        live = {kind:set() for kind in KINDS}
+        for kind in KINDS:
+            if len(self.table[kind]) != len(children(one(self.root,kind+'s'),kind)):
+                raise ValueError(f'Duplicate {kind} IDs')
+        for master in self.bars:
+            live['Bar'].update(value(master,'Bars').split())
+        for kind, child in [('Bar','Voice'),('Voice','Beat'),('Beat','Note')]:
+            for key in live[kind] - {'-1'}:
+                if key not in self.table[kind]:
+                    raise ValueError(f'Missing {kind} {key}')
+                parent = self.table[kind][key]
+                live[child].update(value(parent,child+'s').split())
+                if kind == 'Beat':
+                    live['Rhythm'].add(one(parent,'Rhythm').getAttribute('ref'))
+        removed = {}
+        for kind, table in self.table.items():
+            if live[kind] - {'-1'} - table.keys():
+                raise ValueError(f'Broken {kind} reference')
+            unused = table.keys() - live[kind]
+            removed[kind] = len(unused)
+            for key in unused:
+                node = table.pop(key)
+                node.parentNode.removeChild(node)
+        return removed
+
     def save(self,dst, *, track_history=True):
         target=Path(dst)
         if target.suffix.lower()!='.gp': raise ValueError('Use .gp')
@@ -420,8 +457,8 @@ class Score:
 
 
 @contextmanager
-def blank_score():
-    if TEMPLATE.is_file() or os.getenv('GP8_TEMPLATE'):
+def blank_score(instrument='electric'):
+    if instrument == 'electric' and (TEMPLATE.is_file() or os.getenv('GP8_TEMPLATE')):
         yield Score(TEMPLATE)
         return
     import guitarpro
@@ -430,14 +467,21 @@ def blank_score():
         legacy = Path(folder) / 'empty.gp5'
         native = Path(folder) / 'empty.gp'
         song = guitarpro.models.Song()
-        song.tracks[0].name = 'Electric Guitar'
-        song.tracks[0].channel.instrument = 29
+        name, program, pitches = INSTRUMENTS[instrument]
+        song.tracks[0].name = name
+        song.tracks[0].channel.instrument = program
+        # GP5 only supports seven strings. Install the full tuning in GPIF.
+        song.tracks[0].strings = [guitarpro.models.GuitarString(i, v)
+                                  for i,v in enumerate(pitches[:7], 1)]
         guitarpro.write(song, str(legacy))
         convert(legacy, native)
         score = Score(native)
         autos = one(one(score.root, 'MasterTrack'), 'Automations')
         for duplicate in children(autos, 'Automation')[1:]:
             autos.removeChild(duplicate)
+        if program != 29:
+            yield score
+            return
         track = score.ts[0]
         set_text(one(track, 'AudioEngineState'), 'RSE')
         sound = one(one(track, 'Sounds'), 'Sound')
@@ -448,6 +492,14 @@ def blank_score():
 
 
 def register_gp8(mcp):
+    @mcp.tool()
+    def compact_gp8_score(file_path:str, output_path:str|None=None)->dict:
+        """Preview unreachable GPIF nodes. Supply a new .gp path to remove them without changing live IDs or assets."""
+        score = Score(file_path)
+        removed = score.compact()
+        result = score.save(output_path) if output_path else dict(status='success')
+        return dict(result, removed=removed)
+
     @mcp.tool()
     def read_gp8_score(file_path:str,track_index:int=Field(0,ge=0),start:int=Field(0,ge=0),
                        count:int=Field(16,ge=1,le=256))->dict:
@@ -483,19 +535,27 @@ def register_gp8(mcp):
     def create_gp8_score(output_path:str,bars:list[list[Beat8]],title:str='Electric Guitar',
                          artist:str='',tempo:int=Field(120,ge=20,le=400),
                          tuning_high_first:list[int]|None=None,numerator:int=Field(4,ge=1,le=32),
-                         denominator:Literal[2,4,8,16]=4)->dict:
-        """New native GP8 six-string lead guitar with optional GP8_TEMPLATE. Each bar is a list of beats. Supply complete bars, including explicit rests."""
+                         denominator:Literal[2,4,8,16]=4,
+                         instrument:Literal['electric','seven','eight','bass','bass5','acoustic','classical','banjo']='electric')->dict:
+        """Create a native fretted score. Electric uses GP8_TEMPLATE when available. Other presets use alphaTab. Each bar is a list of beats. Supply complete bars, including explicit rests."""
         if not bars: raise ValueError('Supply bars')
-        pitches=STANDARD if tuning_high_first is None else tuning_high_first
-        if len(pitches)!=6 or any(p<0 or p>127 for p in pitches): raise ValueError('Six MIDI pitches required')
-        with blank_score() as s:
+        label, _, default = INSTRUMENTS[instrument]
+        pitches = default if tuning_high_first is None else tuning_high_first
+        if instrument == 'electric' and len(pitches) in (7, 8):
+            instrument = 'seven' if len(pitches) == 7 else 'eight'
+            label, _, default = INSTRUMENTS[instrument]
+        if len(pitches) != len(default) or any(not 0 <= p <= 127 for p in pitches):
+            raise ValueError(f'Expected {len(default)} MIDI pitches for {instrument}')
+        if title == 'Electric Guitar':
+            title = label
+        with blank_score(instrument) as s:
             return populate(output_path, s, bars, title, artist, tempo, pitches, numerator, denominator)
 
     def populate(output_path, s, bars, title, artist, tempo, pitches, numerator, denominator):
         if audio_features(s.path, s.doc):
             raise ValueError("Use a blank template without backing audio or sync points")
-        if len(s.ts)!=1 or len(s.bars)!=1 or len(tuning(s.ts[0]))!=6:
-            raise ValueError('Expected a single six-string track and one bar')
+        if len(s.ts)!=1 or len(s.bars)!=1 or len(tuning(s.ts[0]))!=min(7,len(pitches)):
+            raise ValueError('Expected one matching fretted track and one bar')
         score=one(s.root,'Score')
         set_text(one(score,'Title'),title)
         set_text(one(score,'Artist'),artist)
@@ -504,6 +564,11 @@ def register_gp8(mcp):
         if children(tempo_node,'Text'): set_text(one(tempo_node,'Text'),'')
         staff=one(one(s.ts[0],'Staves'),'Staff')
         set_text(one(props(staff)['Tuning'],'Pitches'),' '.join(map(str,pitches[::-1])))
+        properties = props(staff)
+        if 'PartialCapoStringFlags' in properties and len(pitches) != 6:
+            set_text(one(properties['PartialCapoStringFlags'],'Bitset'), '0'*len(pitches))
+        if pitches != STANDARD and children(properties['Tuning'],'Label'):
+            set_text(one(properties['Tuning'],'Label'), 'Custom')
         if children(one(staff,'Properties'),'Name'):
             set_text(one(one(staff,'Properties'),'Name'),'Standard' if pitches==STANDARD else 'Custom')
         if pitches==STANDARD:
@@ -512,6 +577,7 @@ def register_gp8(mcp):
                 n.parentNode.removeChild(n)
         master=s.bars[0]
         set_text(one(master,'Time'),f'{numerator}/{denominator}')
+        clef = value(s.bar(0,0), 'Clef', 'G2') if s.table['Bar'] else 'G2'
         s.master.removeChild(master)
         s.bars=[]
         for kind in KINDS:
@@ -524,7 +590,7 @@ def register_gp8(mcp):
             s.bars.append(h)
             b,idx=s.new('Bar')
             set_text(one(h,'Bars'),idx)
-            add(b,'Clef','G2')
+            add(b,'Clef',clef)
             add(b,'Voices','-1 -1 -1 -1')
             s.replace(0,mi,0,beats,clone=False)
         s.validate_ties(0,0)
