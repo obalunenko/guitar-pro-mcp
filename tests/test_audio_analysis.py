@@ -61,6 +61,7 @@ class AudioTest(unittest.TestCase):
             self.assertEqual(len(reference['bar_seconds']), 4)
             self.assertEqual(reference['first_beat'], 0)
             self.assertEqual(result['first_beat'], 0)
+            self.assertIsNone(result['key'])
             np.testing.assert_allclose(result['bar_seconds'], reference['bar_seconds'], atol=.01)
 
     def test_pulse_does_not_lock_to_half_speed(self):

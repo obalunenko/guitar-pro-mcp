@@ -107,8 +107,12 @@ def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4):
     features=[]
     for t in times:
         segment=x[round(t*RATE):round((t+length)*RATE)]
-        parts=[chroma(segment[i:i+8192]) for i in range(0,len(segment),8192) if len(segment[i:i+8192])>=1024]
-        features.append(np.mean(parts,axis=0) if parts else np.zeros(12))
+        # Normalized chroma from a near-silent MP3 tail can otherwise
+        # contribute as much evidence as the attack of a note.
+        parts = [segment[i:i+8192] for i in range(0,len(segment)-1023,8192)]
+        energy = np.array([np.linalg.norm(part) for part in parts])
+        features.append(np.average([chroma(part) for part in parts], axis=0, weights=energy)
+                        if energy.any() else np.zeros(12))
     features=np.asarray(features)
     library=[]
     for i,name in enumerate(NAMES):
