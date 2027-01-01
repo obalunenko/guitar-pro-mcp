@@ -16,3 +16,12 @@ class Positions(unittest.TestCase):
             self.assertEqual([tuning[s-1]+f for s,f in shape],[65,71])
         with self.assertRaises(ValueError):
             solve([b],[70],12,"lowest_fret")
+
+    def test_legato_and_barres(self):
+        from fretboard import finger_groups
+        frames = [Frame(0,0,0,0,480,[Hit(2,4,63,legato=True)]),
+                  Frame(0,0,1,480,480,[Hit(2,6,65)])]
+        path = solve(frames,[64,59,55,50,45,40],24,'lowest_fret')
+        self.assertEqual(path,[((2,4),),((2,6),)])
+        self.assertEqual(finger_groups([(1,2),(2,4),(3,2)]),[[1,3],[2]])
+        self.assertEqual(finger_groups([(1,2),(2,0),(3,2)]),[[1],[3]])

@@ -91,7 +91,35 @@ def chroma(signal):
     return bins/max(1e-9,np.linalg.norm(bins))
 
 
-def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4):
+def section_hints(sections, x):
+    """Suggest roles only where distinct repeated groups and energy contrast support them."""
+    from collections import Counter
+    counts = Counter(s['pattern'] for s in sections)
+    energy = {}
+    for i,section in enumerate(sections):
+        stop = sections[i+1]['seconds'] if i+1<len(sections) else len(x)/RATE
+        segment = x[round(section['seconds']*RATE):round(stop*RATE)]
+        rms = float(np.sqrt(np.mean(segment**2))) if len(segment) else 0
+        section.update(end_seconds=round(stop,3),rms=round(rms,5),
+                       occurrences=counts[section['pattern']],role_hint=None)
+        energy.setdefault(section['pattern'],[]).append(rms)
+    repeated = {k:float(np.median(v)) for k,v in energy.items() if len(v)>1 and np.median(v)>1e-5}
+    if len(repeated)<2:
+        return
+    loud = max(repeated,key=repeated.get)
+    if repeated[loud] < 1.25*min(repeated.values()):
+        return
+    for i,section in enumerate(sections):
+        key = section['pattern']
+        if key==loud:
+            section['role_hint']='chorus'
+        elif key in repeated and repeated[key]*1.25 <= repeated[loud]:
+            section['role_hint']='verse'
+        elif counts[key]==1 and section['rms']>1e-5:
+            section['role_hint']='intro' if i==0 else 'outro' if i==len(sections)-1 else 'bridge'
+
+
+def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4,pattern_bars=4):
     if len(x)<RATE*3 or not np.isfinite(x).all():
         raise ValueError('Provide at least three seconds of finite audio')
     estimate,phase,confidence=beat_grid(x)
@@ -128,10 +156,12 @@ def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4):
             label=None
         if not chords or chords[-1]['chord']!=label:
             chords.append(dict(seconds=round(float(t),3),chord=label,similarity=round(strength,3)))
-    # Group repeated four-bar windows by their ordered harmonic profiles.
+    # Group repeated windows by their ordered harmonic profiles.
     sections=[]
     patterns=[]
-    size=4*beats_per_bar
+    if not 1 <= pattern_bars <= 16:
+        raise ValueError("Use 1..16 bars per pattern")
+    size=pattern_bars*beats_per_bar
     for i in range(0,len(features),size):
         part=features[i:i+size].flatten()
         v=np.pad(part,(0,size*12-len(part)))
@@ -141,9 +171,10 @@ def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4):
             patterns.append(v)
         if not sections or sections[-1]['pattern']!=idx+1:
             sections.append(dict(seconds=round(float(times[i]),3),pattern=idx+1))
+    section_hints(sections,x)
     hist = features.sum(axis=0)
     hist[hist < .15 * hist.max()] = 0
     return dict(status='success',bpm=round(tempo,2),estimated_bpm=round(estimate,2),
-                pulse_strength=round(confidence,3),first_beat=round(start,3),
+                pattern_bars=pattern_bars,pulse_strength=round(confidence,3),first_beat=round(start,3),
                 key=key_estimator(hist.tolist()),chords=chords,sections=sections,
                 bar_seconds=[round(float(t),4) for t in times[::beats_per_bar]])

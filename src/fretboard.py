@@ -17,9 +17,10 @@ class Hit:
     raw: object = field(default=None, repr=False)
     tied: bool = False
     locked: bool = False
+    legato: bool = False
 
     def data(self):
-        return dict(string=self.string, fret=self.fret, midi=self.midi, tied=self.tied)
+        return dict(string=self.string, fret=self.fret, midi=self.midi, tied=self.tied, legato=self.legato)
 
 
 @dataclass
@@ -43,6 +44,19 @@ def bounds(shape):
     return min(frets, default=0), max(frets, default=0)
 
 
+def finger_groups(shape):
+    """Group notes that a single barre can cover without muting lower notes."""
+    groups = []
+    for fret in sorted({f for _,f in shape if f}):
+        previous = None
+        for string in sorted(s for s,f in shape if f == fret):
+            if previous is None or any(previous < s < string and f < fret for s,f in shape):
+                groups.append([])
+            groups[-1].append(string)
+            previous = string
+    return groups
+
+
 def issues(frames, strings, span, jump):
     result = []
     previous = None
@@ -57,7 +71,7 @@ def issues(frames, strings, span, jump):
         checks = dict(over_capacity=len(shape)>strings,
                       collision=len(set(s for s, _ in shape)) < len(shape),
                       stretch=hi-lo>span, jump=bool(lo and previous and abs(previous-lo)>jump),
-                      multiple_voices=len(active)>1)
+                      multiple_voices=len(active)>1, fingers_required=len(finger_groups(shape))>4)
         for kind, bad in checks.items():
             if bad:
                 result.append(dict(kind=kind, measure=b.measure, voice=b.voice, beat=b.beat))
@@ -88,6 +102,9 @@ def candidates(notes, tuning, limit, strategy):
                 continue
             lo, hi = bounds(shape)
             cost = 4*(hi-lo) + 12*max(0,hi-lo-4)
+            if len(shape)>1 and strategy in ('phrase_aware','stay_in_position'):
+                groups = finger_groups(shape)
+                cost += 30*max(0,len(groups)-4) + sum(len(group)>1 for group in groups)
             cost += {"lowest_fret":sum(f for s,f in shape),
                      "highest_string":sum(strings), "lowest_string":-sum(strings)
                      }.get(strategy, hi*.1)
@@ -108,6 +125,8 @@ def solve(frames, tuning, limit, strategy):
             continue
         reset = prev is None or (strategy=="phrase_aware" and
             (rest or b.measure!=prev.measure or abs(b.notes[0].midi-prev.notes[0].midi)>=9))
+        links = [(j,i) for j,origin in enumerate(prev.notes) if origin.legato
+                 for i,target in enumerate(b.notes) if origin.string == target.string] if prev and not rest else []
         layer = {}
         for cost,shape in candidates(b.notes,tuning,limit,strategy):
             options = []
@@ -115,6 +134,8 @@ def solve(frames, tuning, limit, strategy):
                 if any(n.tied and (prev is None or rest or not any(
                     p.string==n.string and pos==shape[i] for p,pos in zip(prev.notes,old)))
                     for i,n in enumerate(b.notes)):
+                    continue
+                if links and any(old[j][0] != shape[i][0] for j,i in links):
                     continue
                 a,c = bounds(old)[0],bounds(shape)[0]
                 move = abs(a-c) if a and c and not reset else 0

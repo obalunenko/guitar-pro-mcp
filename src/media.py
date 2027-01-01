@@ -193,9 +193,9 @@ def write_wave(path,data):
 def register_media(mcp,c):
     @mcp.tool()
     def analyze_audio(file_path:str,bpm:float|None=None,first_beat:float|None=None,
-                      beats_per_bar:int=4)->dict:
-        """Estimate local MP3/WAV pulse, key, triads and seventh chords and recurring four-bar patterns. Check downbeat manually."""
-        return analyze(decode(file_path),key_estimate,bpm,first_beat,beats_per_bar)
+                      beats_per_bar:int=4,pattern_bars:int=4)->dict:
+        """Estimate local MP3/WAV pulse, key, triads and seventh chords and repeating 1..16 bar patterns. Section roles are heuristic hints."""
+        return analyze(decode(file_path),key_estimate,bpm,first_beat,beats_per_bar,pattern_bars)
 
     @mcp.tool()
     def add_gp8_backing(file_path:str,audio_path:str,output_path:str,bpm:float,

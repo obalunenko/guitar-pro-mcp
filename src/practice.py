@@ -9,7 +9,7 @@ from guitarpro import models as g
 from gp8 import prop, children, value, one, Score, tuning, partial_capo
 from gp8_project import put
 from positions import Part
-from fretboard import issues
+from fretboard import issues, finger_groups
 from arrange import assign, validate
 from project_io import staged
 
@@ -21,12 +21,14 @@ def practice(p,start,count,max_span,tempo,simplify,mark):
     warnings=issues(frames,len(p.open),max_span,7)
     plan=[]
     previous={}
+    slurs={}
     attacks={}
     highest_rate=0
     moves=0
     stretches=0
     for b in frames:
         if not b.notes:
+            slurs.pop(b.voice,None)
             continue
         chord=sorted(b.notes,key=lambda n:n.midi,reverse=True)
         selected=chord[:1] if simplify else chord
@@ -41,7 +43,9 @@ def practice(p,start,count,max_span,tempo,simplify,mark):
             previous[b.voice]=new
             pos=new
             stretches=max(stretches,high-low)
-        attack=any(not n.tied for n in selected)
+        connected = slurs.get(b.voice,set())
+        attack = any(not n.tied and n.string not in connected for n in selected)
+        slurs[b.voice] = {n.string for n in selected if n.legato}
         direction=None
         if attack:
             direction=('Down','Up')[attacks.get(b.voice,0)%2]
@@ -56,9 +60,13 @@ def practice(p,start,count,max_span,tempo,simplify,mark):
                 else:
                     b.raw.effect.pickStroke=g.BeatStrokeDirection[direction.lower()]
         fingers=[]
+        groups = finger_groups([(n.string,n.fret) for n in selected])
+        assignment = {st:i for i,group in enumerate(groups,1) for st in group}
         for n in selected:
-            f=n.fret-pos+1 if n.fret else 0
-            if not 0<=f<=4 or (n.fret and not f):
+            f = n.fret-pos+1 if n.fret else 0
+            if len(selected)>1 and n.fret:
+                f = assignment[n.string] if high-low <= max_span else None
+            if f is None or not 0<=f<=4 or (n.fret and not f):
                 f=None
             fingers.append(dict(string=n.string,fret=n.fret,finger=f))
             if mark and f and not n.tied:
@@ -67,7 +75,7 @@ def practice(p,start,count,max_span,tempo,simplify,mark):
                 else:
                     n.raw.effect.leftHandFinger=g.Fingering(f)
         plan.append(dict(measure=b.measure,voice=b.voice,beat=b.beat,pick=direction,
-                         position=pos,fingers=fingers))
+                         position=pos,fingers=fingers,barres=[g for g in groups if len(g)>1]))
     score=min(100,round(5*highest_rate+5*stretches+20*moves/max(1,len(plan))+3*len(warnings)))
     return dict(status='success',difficulty=score,peak_attacks_per_second=round(highest_rate,2),
                 shifts_in_frets=moves,span=stretches,issues=warnings,plan=plan)

@@ -73,3 +73,12 @@ class AudioTest(unittest.TestCase):
                 self.assertAlmostEqual(result['bpm'], bpm, delta=.5)
                 self.assertAlmostEqual(result['first_beat'], .2, delta=.015)
                 self.assertIsNone(result['key'])
+
+class SectionHints(unittest.TestCase):
+    def test_requires_recurrence_and_energy_contrast(self):
+        from audio_analysis import section_hints
+        for level, expected in [(1.1,[None]*4),(2,['verse','chorus']*2)]:
+            sections = [dict(seconds=i,pattern=i%2+1) for i in range(4)]
+            section_hints(sections,np.repeat([1.,level,1.,level],RATE))
+            self.assertEqual([s['role_hint'] for s in sections],expected)
+            self.assertEqual(sections[-1]['end_seconds'],4.)

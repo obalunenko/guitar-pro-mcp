@@ -54,6 +54,7 @@ class Part:
                                      ('Harmonic' in p and 'HarmonicType' not in p) or
                                      ('HarmonicType' in p and value(p['HarmonicType'],'HType')
                                       not in ('Artificial','Pinch','Tap','Semi')))))
+                            ns[-1].legato = 'HopoOrigin' in p
                         length=rhythm(s,b)
                         self.frames.append(Frame(mi,vi,bi,start,length,ns,b))
                         start+=length
@@ -73,8 +74,8 @@ class Part:
                     for bi,b in enumerate(v.beats):
                         ns=[Hit(n.string,n.value,self.open[n.string-1]+n.value+self.capo,n,n.type.name=='tie',
                                 bool(getattr(n.effect.harmonic,'type',None) in (1,3)
-                                     or n.effect.trill or n.effect.slides or n.effect.grace))
-                            for n in b.notes]
+                                     or n.effect.trill or n.effect.slides or n.effect.grace),
+                                legato=n.effect.hammer) for n in b.notes]
                         self.frames.append(Frame(mi,vi,bi,start,b.duration.time,ns,b))
                         start+=b.duration.time
 
