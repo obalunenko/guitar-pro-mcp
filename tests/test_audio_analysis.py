@@ -62,3 +62,13 @@ class AudioTest(unittest.TestCase):
             self.assertEqual(reference['first_beat'], 0)
             self.assertEqual(result['first_beat'], 0)
             np.testing.assert_allclose(result['bar_seconds'], reference['bar_seconds'], atol=.01)
+
+    def test_pulse_does_not_lock_to_half_speed(self):
+        t = np.arange(12*RATE)/RATE
+        for bpm in (55, 72, 90, 120, 138, 150, 180, 200):
+            with self.subTest(bpm=bpm):
+                envelope = np.where(t >= .2, np.exp(-22*((t-.2) % (60/bpm))), 0.)
+                result = analyze(envelope*np.sin(2*np.pi*440*t), key_estimate)
+                self.assertAlmostEqual(result['bpm'], bpm, delta=.5)
+                self.assertAlmostEqual(result['first_beat'], .2, delta=.015)
+                self.assertIsNone(result['key'])
