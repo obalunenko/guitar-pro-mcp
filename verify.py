@@ -23,22 +23,44 @@ def make_fixture(path):
 
 
 async def test(d):
+    log = d / "server.log"
+    with log.open("w") as stderr, log.open("r", errors="replace") as diagnostics:
+        try:
+            await verify(d, stderr, diagnostics)
+        except BaseException:
+            print(log.read_text(errors="replace"), file=sys.stderr)
+            raise
+
+
+async def verify(d, stderr, diagnostics):
     import os
     fixture = d / 'fixture.gp'
     make_fixture(fixture)
     server=StdioServerParameters(command=sys.executable,env={'GP_MCP_HOME':str(d/'history'),'MPLCONFIGDIR':str(d/'mpl'),**({'COVERAGE_PROCESS_START':os.environ['COVERAGE_PROCESS_START']} if 'COVERAGE_PROCESS_START' in os.environ else {}),'GP8_TEMPLATE':os.getenv('GP8_TEMPLATE',str(fixture))},args=[str(Path.cwd()/'guitar_pro_stdio.py')])
-    async with stdio_client(server) as (r,w),ClientSession(r,w) as s:
+    async with stdio_client(server, errlog=stderr) as (r,w),ClientSession(r,w) as s:
         await s.initialize()
         tools=(await s.list_tools()).tools
         assert len(tools)>=39
-        async def call(tool,fail=False,**args):
-            res=await s.call_tool(tool,args)
+        async def call(tool, expected_error=None, **args):
+            diagnostics.seek(0, 2)
+            res = await s.call_tool(tool, args)
+            logs = diagnostics.read()
+            message = res.content[0].text
             if res.is_error:
-                if fail: return
-                raise ValueError(res.content[0].text)
-            data=json.loads(res.content[0].text)
-            assert (data['status']=='success')!=fail,(tool,data)
-            return data.get('data',data)
+                if not expected_error:
+                    raise AssertionError((tool, message))
+                # The SDK redacts unexpected exceptions in the MCP response.
+                if message == f"Error executing tool {tool}":
+                    assert any(line.startswith(expected_error) for line in logs.splitlines()), (tool, expected_error, logs)
+                else:
+                    assert expected_error in message, (tool, expected_error, message)
+                return
+            data = json.loads(message)
+            if expected_error:
+                assert data['status'] == 'error' and expected_error in data['message'], (tool, expected_error, data)
+                return
+            assert data['status'] == 'success', (tool, data)
+            return data.get('data', data)
         from zipfile import ZipFile
         source=d/'rse.gp'
         with ZipFile(source,'w') as z:
@@ -47,7 +69,7 @@ async def test(d):
         src=os.getenv('TEST_GP8',str(source))
         dest=str(d/'delay.gp')
         await call('set_gp8_guitar_sound',file_path=src,output_path=dest)
-        await call('set_gp8_guitar_sound',file_path=src,output_path=dest,fail=True)
+        await call('set_gp8_guitar_sound',file_path=src,output_path=dest,expected_error='ValueError: Choose an unused .gp filename')
         info=await call('get_gp8_sounds',file_path=dest)
         assert [x['id'] for x in info[0]['effects']]==['E03_OverdriveScreamer','A06_StackBritishStack','E30_EqGEq','M12_DelayDigitalDelay']
         if 'TEST_GP8' in os.environ:
@@ -157,7 +179,7 @@ async def test(d):
         def tab_positions(frames):
             return sorted((b['beat'],n['string'],n['fret'],n['midi']) for b in frames for n in b['notes'])
         assert tab_positions(drop)==[(0,1,3,67),(0,6,0,38),(1,5,2,47)]
-        await call("retune_track",apply=True,mode="preserve_fingering",tuning_high_first=[64]*5,fail=True)
+        await call("retune_track",apply=True,mode="preserve_fingering",tuning_high_first=[64]*5,expected_error='ValueError: Keeping fingering requires the same string count')
         assert (await call("get_measures"))["frames"]==drop
         print("Fixed fingering GP5/GP8 OK")
         tuned=str(d/"seven.gp")
@@ -167,7 +189,7 @@ async def test(d):
         assert n["midi"]==71 and n["effects"]["HarmonicType"]=="Pinch"
         natural=str(d/"natural.gp")
         await call("create_gp8_score",output_path=natural,bars=[[dict(duration=1,notes=[dict(string=1,fret=12,harmonic="Natural")])]])
-        await call("retune_track",source=natural,fail=True,apply=True,output_path=tuned,tuning_high_first=[63,58,54,49,44,39])
+        await call("retune_track",source=natural,expected_error='ValueError: Keep tuning on strings with natural harmonics',apply=True,output_path=tuned,tuning_high_first=[63,58,54,49,44,39])
         assert not Path(tuned).exists()
         await call("retune_track",source=natural,tuning_high_first=[64,59,55,50,45,38])
         plain=str(d/"plain.gp")
@@ -179,7 +201,7 @@ async def test(d):
         await call("export_musicxml",source=tuned,output_path=xml)
         await call("import_musicxml",file_path=xml)
         assert (await call("get_measures"))["frames"]==ret["frames"]
-        await call('create_gp8_score',output_path=a,bars=bars,fail=True)
+        await call('create_gp8_score',output_path=a,bars=bars,expected_error=f"FileExistsError: {a}")
         # Native RSE tools use the same temporary template as the notation tests.
         def gpfile(name):
             return str(d/(name+'.gp'))
@@ -189,9 +211,12 @@ async def test(d):
                dict(id='A06_StackBritishStack',parameters=[1,.7,.5,.4,.5,.4,.7,0]),
                dict(id='M12_DelayDigitalDelay',parameters=[.25,.3,.15]),
                dict(id='M04_StudioReverbRoomAmbience',parameters=[1,.3,.4,.5,.2])]
-        for invalid in [chain*2,[dict(id='bogus',parameters=[1])],
-                        [dict(id='M12_DelayDigitalDelay',parameters=[.1,.2])]]:
-            await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=invalid,fail=True)
+        for invalid, reason in [
+            (chain*2, 'ValueError: Maximum six effect slots'),
+            ([dict(id='bogus',parameters=[1])], 'ValueError: Unknown effect or incorrect parameter count for bogus'),
+            ([dict(id='M12_DelayDigitalDelay',parameters=[.1,.2])], 'ValueError: Unknown effect or incorrect parameter count for M12_DelayDigitalDelay'),
+        ]:
+            await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=invalid,expected_error=reason)
             assert not Path(gpfile('chain')).exists()
         await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=chain)
         slots=await call("import_gp8_effects",file_path=a,donor_paths=[gpfile("chain")])
@@ -202,9 +227,15 @@ async def test(d):
         assert ids['A05_StackBritishVintage']['controls']['gain']==0
         assert ids['A08_StackModern']['channels']['crunch']==.5
         assert ids['E30_EqGEq']['controls']['hz_1600']==4
-        for invalid_controls in [{'gain':1.2},{'bad':.1},{'mid':.2,'3':.3},{'channel':.4},{}]:
+        for invalid_controls, reason in [
+            ({'gain':1.2}, 'controls.gain\n  Input should be less than or equal to 1'),
+            ({'bad':.1}, 'ValueError: Unknown control bad'),
+            ({'mid':.2,'3':.3}, 'ValueError: Invalid or repeated parameter 3'),
+            ({'channel':.4}, 'ValueError: Expected channel value'),
+            ({}, 'ValueError: Supply at least one control'),
+        ]:
             await call('set_gp8_amp',file_path=gpfile('chain'),output_path=gpfile('named'),
-                       controls=invalid_controls,fail=True)
+                       controls=invalid_controls,expected_error=reason)
             assert not Path(gpfile('named')).exists()
         await call('set_gp8_amp',file_path=gpfile('chain'),output_path=gpfile('named'),
                    controls={'Gain':.72,'bass':.42,'middle':.63,'treble':.55,'presence':.44})
@@ -223,7 +254,7 @@ async def test(d):
         assert recti['controls']['mid']==.74
         print('Named RSE controls OK')
         await call('set_gp8_effect_parameters',file_path=gpfile('amp'),output_path=gpfile('patch'),
-                   effect_index=2,parameters={'2':1.1},fail=True)
+                   effect_index=2,parameters={'2':1.1},expected_error='parameters.2\n  Input should be less than or equal to 1')
         await call('set_gp8_effect_parameters',file_path=gpfile('amp'),output_path=gpfile('patch'),
                    effect_index=2,parameters={'2':.23},bypass=True)
         patched=await call('get_gp8_effect_chain',file_path=gpfile('patch'))
@@ -231,14 +262,14 @@ async def test(d):
         assert patched['effects'][2]['parameters']==[.25,.3,.23] and patched['effects'][2]['bypass']
         preset=str(d/'lead.json')
         await call('save_gp8_preset',file_path=gpfile('patch'),preset_path=preset)
-        await call('save_gp8_preset',file_path=gpfile('patch'),preset_path=preset,fail=True)
+        await call('save_gp8_preset',file_path=gpfile('patch'),preset_path=preset,expected_error=f"FileExistsError: {preset}")
         lead=await call('load_gp8_preset',file_path=gpfile('chain'),output_path=gpfile('lead'),
                         preset_path=preset,new_sound_name='Solo')
         idx=lead['sound_index']
         await call('set_gp8_mixer',file_path=gpfile('lead'),output_path=gpfile('mixed'),
                    volume=.63,pan=.4,state='Solo')
         await call('set_gp8_sound_automation',file_path=gpfile('mixed'),output_path=gpfile('switched'),
-                   changes=[dict(bar=2,sound_index=idx)],fail=True)
+                   changes=[dict(bar=2,sound_index=idx)],expected_error='ValueError: Invalid bar index 2')
         await call('set_gp8_sound_automation',file_path=gpfile('mixed'),output_path=gpfile('switched'),
                    changes=[dict(bar=1,sound_index=idx),dict(bar=0,sound_index=0)])
         result=await call('get_gp8_effect_chain',file_path=gpfile('switched'),sound_index=idx)
@@ -257,7 +288,7 @@ async def test(d):
         project=str(d/'project.gp')
         solo=str(d/'solo.gp')
         before=await call('read_gp8_score',file_path=a)
-        await call('edit_gp8_project',file_path=a,output_path=project,bars=[dict(index=0,time=[3,4])],fail=True)
+        await call('edit_gp8_project',file_path=a,output_path=project,bars=[dict(index=0,time=[3,4])],expected_error='ValueError: Change meter on empty bars only')
         assert not Path(project).exists()
         await call('edit_gp8_project',file_path=a,output_path=project,metadata=dict(album='Demo'),
                    tracks=[dict(index=0,add=True,name='Solo',tuning_high_first=[63,58,54,49,44,39])],
@@ -297,11 +328,14 @@ async def test(d):
             [dict(notes=[note(tie='end')]),dict(notes=[note(trill_fret=7)]),
              dict(notes=[note(vibrato='Wide')],tremolo_picking=16),
              dict(brush='Down',notes=[note(),dict(string=2,fret=5)])]]
-        for bad in [dict(notes=[note(tie='start')]),dict(notes=[note(tie='end')]),
-                    dict(notes=[note(bend_curve=dict(middle=1,offset1=90,offset2=30))]),
-                    dict(notes=[note()],grace='OnBeat')]:
+        for bad, reason in [
+            (dict(notes=[note(tie='start')]), 'ValueError: Tie crosses an empty measure'),
+            (dict(notes=[note(tie='end')]), 'ValueError: Unmatched tie in measure 0'),
+            (dict(notes=[note(bend_curve=dict(middle=1,offset1=90,offset2=30))]), 'ValueError: Reversed curve offsets'),
+            (dict(notes=[note()],grace='OnBeat'), 'ValueError: Grace beat needs a following principal beat'),
+        ]:
             await call('write_gp8_bars',file_path=project,output_path=technique,track_index=1,
-                       bars=[[dict(duration=1,**bad)]],fail=True)
+                       bars=[[dict(duration=1,**bad)]],expected_error=reason)
             assert not Path(technique).exists()
         await call('write_gp8_bars',file_path=project,output_path=technique,track_index=1,bars=parts)
         seq=(await call('read_gp8_score',file_path=technique,track_index=1))['beats']
@@ -337,8 +371,7 @@ async def test(d):
             await call("export_gp_to_midi",file_path=a,output_path=str(midi))
             assert any(m.type=="note_on" and m.velocity for m in mido.MidiFile(midi))
             print("alphaTab MIDI OK")
-        else:
-            await call("export_gp_to_midi",file_path=a,output_path=a,fail=True)
+        await call("export_gp_to_midi",file_path=a,output_path=a,expected_error='ValueError: Expected .gp input and .mid or .midi output')
         audio=d/"audio.gp"
         import shutil
         shutil.copyfile(a,audio)
@@ -346,7 +379,7 @@ async def test(d):
             z.writestr("Content/Audio/test.wav",b"fixture")
         assert "backing audio" in (await call("read_gp8_score",file_path=str(audio)))["audio_features"]
         safe=str(d/"safe.gp")
-        await call("write_gp8_bars",file_path=str(audio),output_path=safe,bars=bars,fail=True)
+        await call("write_gp8_bars",file_path=str(audio),output_path=safe,bars=bars,expected_error="ValueError: Check ['backing audio'] before replacing beats")
         assert not Path(safe).exists()
         await call("write_gp8_bars",file_path=str(audio),output_path=safe,bars=bars,allow_lossy=True)
         with ZipFile(safe) as z:
@@ -357,11 +390,11 @@ async def test(d):
         await call('edit_gp8_notes',file_path=a,output_path=b,changes=[dict(measure=0,beat=0,string=1,fret=3)])
         x=await call('read_gp8_score',file_path=b)
         assert x['beats'][0]['notes'][0]['fret']==3 and x['beats'][0]['notes'][0]['effects']['PalmMuted']
-        await call('write_gp8_bars',file_path=b,output_path=c,start=1,bars=[[{'duration':4}]],fail=True)
+        await call('write_gp8_bars',file_path=b,output_path=c,start=1,bars=[[{'duration':4}]],expected_error='ValueError: Measure 1: expected 1, got 1/4')
         await call('write_gp8_bars',file_path=b,output_path=c,start=1,bars=[bars[1]])
         assert await call('read_gp8_score',file_path=c)==x
         assert await call('get_gp8_sounds',file_path=a)==await call('get_gp8_sounds',file_path=c)
-        await call('save_guitar_pro',file_path=str(d/'invalid.gp'),fail=True)
+        await call('save_guitar_pro',file_path=str(d/'invalid.gp'),expected_error='Use .gp3/.gp4/.gp5 here')
         assert not (d/'invalid.gp').exists()
         if os.getenv('NATIVE_CHECK'):
             ref=os.environ['NATIVE_CHECK']
@@ -383,10 +416,10 @@ async def test(d):
             key='bend' if k.lower().startswith(('bend','prebend')) else 'tremolo_bar'
             fx.append({key:dict(kind=k,points=[dict(position=0,semitones=0),dict(position=12,semitones=2 if key=='bend' else -2)])})
         events=[dict(measure_index=i//16,beat_index=i%16,string=1,fret=5,duration=16,effects=f) for i,f in enumerate(fx)]
-        await call('add_gp_notes',track_index=1,events=events+[events[0]],fail=True)
+        await call('add_gp_notes',track_index=1,events=events+[events[0]],expected_error=f"ValueError: Event {len(events)}: String already occupied")
         assert not await call('get_track_notes',track_index=1)
         await call('add_gp_notes',track_index=1,events=events+[dict(measure_index=1,beat_index=11,kind='rest',duration=16),dict(measure_index=1,beat_index=12,kind='dead',string=2,fret=3,duration=4)])
-        await call('add_gp_notes',track_index=1,events=[dict(measure_index=1,beat_index=13,kind='rest')],fail=True)
+        await call('add_gp_notes',track_index=1,events=[dict(measure_index=1,beat_index=13,kind='rest')],expected_error='ValueError: Event 0: Measure overflow')
         a,b,j=[str(d/name) for name in ('test.gp5','again.gp5','score.json')]
         await call('save_guitar_pro',file_path=a)
         await call('load_guitar_pro',file_path=a)
