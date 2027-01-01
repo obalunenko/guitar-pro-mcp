@@ -231,6 +231,19 @@ async def verify(d, stderr, diagnostics):
             await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=invalid,expected_error=reason)
             assert not Path(gpfile('chain')).exists()
         await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('chain'),effects=chain)
+        donor = gpfile('library')
+        with ZipFile(gpfile('chain')) as source_archive, ZipFile(donor,'w') as dest_archive:
+            for item in source_archive.namelist():
+                payload=source_archive.read(item)
+                if item=='Content/score.gpif':
+                    payload=payload.replace(b'M12_DelayDigitalDelay', b'Fixture_Delay')
+                dest_archive.writestr(item,payload)
+        extra=await call('list_gp8_effects',donor_paths=[donor],query='Fixture_Delay')
+        assert len(extra)==1 and not extra[0]['builtin'] and extra[0]['counts']==[3]
+        await call('set_gp8_effect_chain',file_path=a,output_path=gpfile('external'),
+                   effects=[dict(id='Fixture_Delay',parameters=[.5,.1,.2])],donor_paths=[donor])
+        assert (await call('get_gp8_effect_chain',file_path=gpfile('external')))['effects'][0]['id']=='Fixture_Delay'
+        assert 'sound' in (await call('score_versions',action='compare',file_path=a,other_path=gpfile('external')))['changed']
         slots=await call("import_gp8_effects",file_path=a,donor_paths=[gpfile("chain")])
         assert slots[0]["id"]==chain[0]["id"]
         await call('set_gp8_amp',file_path=gpfile('chain'),output_path=gpfile('amp'),

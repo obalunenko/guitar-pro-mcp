@@ -189,7 +189,32 @@ def numbers(raw):
     return ' '.join(str(float(x)) for x in raw)
 
 
-def build(doc, effect):
+def library_effects(paths):
+    """Index donor layouts by ID and arity. Keep one XML prototype for each."""
+    if not paths:
+        return {}
+    if len(paths)>12:
+        raise ValueError('Select up to twelve GP8 libraries')
+    models = {}
+    for path in paths:
+        source = read(path)
+        for group in source.getElementsByTagName('EffectChain'):
+            for item in items(group):
+                if not item.getAttribute('id') or not children(item,'Parameters'):
+                    continue
+                key = (item.getAttribute('id'),len(value(item,'Parameters').split()))
+                if key not in models:
+                    models[key] = (path,item.cloneNode(True))
+    return models
+
+
+def build(doc, effect, models=None):
+    layout = (effect.id,len(effect.parameters))
+    if models and layout in models:
+        node = doc.importNode(models[layout][1],True)
+        put(node,'Parameters',numbers(effect.parameters))
+        toggle(node,effect.bypass)
+        return node
     sizes = catalog(doc).get(effect.id)
     if not sizes or len(effect.parameters) not in sizes:
         raise ValueError(f'Unknown effect or incorrect parameter count for {effect.id}. See list_gp8_effects')
@@ -200,8 +225,9 @@ def build(doc, effect):
     return node
 
 
-def replace(doc, chain, effects):
-    nodes = [build(doc, effect) for effect in effects]
+def replace(doc, chain, effects, donor_paths=None):
+    models = library_effects(donor_paths)
+    nodes = [build(doc, effect, models) for effect in effects]
     if len(nodes) > 6:
         raise ValueError('Maximum six effect slots')
     for old in items(chain):
@@ -270,14 +296,23 @@ def amp_start(model):
 
 def register_engine(mcp):
     @mcp.tool()
-    def list_gp8_effects(file_path: str | None = None) -> dict:
-        """Return IDs, parameter counts, control names mapped to zero-based slots and channel options. Include effects in an optional GP8."""
+    def list_gp8_effects(file_path: str | None = None, donor_paths:list[str]|None=None,
+                         query:str='') -> dict:
+        """Search IDs and control names across the built-ins, the current project and up to twelve GP8 libraries."""
         counts = catalog(read(file_path) if file_path else None)
+        sources = {}
+        for (key,size),(path,item) in library_effects(donor_paths).items():
+            counts.setdefault(key,set()).add(size)
+            sources.setdefault(key,[]).append(dict(path=path,count=size,
+                parameters=value(item,'Parameters').split()))
+        terms = query.casefold().split()
         return ok([dict(id=k, counts=sorted(v), amp=k in AMPLIFIERS,
+                        builtin=k in COUNTS, libraries=sources.get(k,[]),
                         controls={name:i for i,name in enumerate(CONTROLS.get(k, []))},
                         channels=CHANNELS.get(k, {}),
                         starting_parameters=amp_start(k) if k in AMPLIFIERS else None)
-                   for k,v in sorted(counts.items())])
+                   for k,v in sorted(counts.items())
+                   if all(term in (k+' '+CONTROL_NAMES.get(k,'')).casefold() for term in terms)])
 
     @mcp.tool()
     def get_gp8_effect_chain(file_path: str, track_index: Index = 0, sound_index: Index = 0) -> dict:
@@ -299,10 +334,11 @@ def register_engine(mcp):
 
     @mcp.tool()
     def set_gp8_effect_chain(file_path: str, output_path: str, effects: list[Effect],
-                             track_index: Index = 0, sound_index: Index = 0) -> dict:
-        """Replace the entire chain in a new GP8. Supply 0..6 effects in signal order. Empty clears it."""
+                             track_index: Index = 0, sound_index: Index = 0,
+                             donor_paths:list[str]|None=None) -> dict:
+        """Use donor_paths for additional models. Replace the entire chain in a new GP8. Supply 0..6 effects in signal order. Empty clears it."""
         doc, _, _, chain = select(file_path, track_index, sound_index)
-        replace(doc, chain, effects)
+        replace(doc, chain, effects, donor_paths)
         return save(doc, file_path, output_path)
 
     @mcp.tool()
@@ -408,7 +444,7 @@ def register_engine(mcp):
     @mcp.tool()
     def load_gp8_preset(file_path: str, output_path: str, preset_path: str,
                         track_index: Index = 0, sound_index: Index = 0,
-                        new_sound_name: str | None = None) -> dict:
+                        new_sound_name: str | None = None, donor_paths:list[str]|None=None) -> dict:
         """Load a chain into a sound. Provide new_sound_name to add a separate switchable copy."""
         path = Path(preset_path)
         if path.suffix.lower()!='.json' or path.stat().st_size>65536:
@@ -428,7 +464,7 @@ def register_engine(mcp):
             index = len(sounds(track))
             one(track,'Sounds').appendChild(sound)
             chain = chain_of(sound)
-        replace(doc,chain,preset.effects)
+        replace(doc,chain,preset.effects,donor_paths)
         return dict(save(doc,file_path,output_path),sound_index=index)
 
     @mcp.tool()
