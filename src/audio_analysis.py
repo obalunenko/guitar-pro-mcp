@@ -54,13 +54,19 @@ def beat_grid(x):
     length=2**math.ceil(math.log2(2*len(onset)))
     ac=np.fft.irfft(abs(np.fft.rfft(onset,length))**2,length)
     lo,hi=round(60*RATE/hop/200),round(60*RATE/hop/55)
-    lag=max(range(lo,hi+1),key=lambda k:ac[k]+.35*ac[2*k])
+    # Fractional periods spread correlation over adjacent frames. Compare
+    # their total energy so an integer-aligned second harmonic cannot win
+    # just because its peak landed exactly on a sample.
+    support = np.convolve(ac, [0.75, 1, 1, 1, 0.75], mode='same')
+    lag = max(range(lo, hi+1), key=lambda k: support[k] + .35*support[2*k])
+    lag = lag - 1 + int(np.argmax(ac[lag-1:lag+2]))
     peaks=[]
     for n in range(1,min(10,len(onset)//lag)):
         start=n*lag-3
         peak=start+int(np.argmax(ac[start:start+7]))
         if ac[peak]>.15*ac[0]:
-            peaks.append(peak/n)
+            area = np.maximum(0, ac[peak-2:peak+3])
+            peaks.append((peak + np.average(np.arange(-2,3), weights=area))/n)
     period=float(np.median(peaks)) if peaks else lag
     # Phase wraps at the beat boundary. Pool adjacent bins across zero,
     # then anchor the grid to an actual attack, including after a quiet intro.
@@ -101,8 +107,12 @@ def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4):
     features=[]
     for t in times:
         segment=x[round(t*RATE):round((t+length)*RATE)]
-        parts=[chroma(segment[i:i+8192]) for i in range(0,len(segment),8192) if len(segment[i:i+8192])>=1024]
-        features.append(np.mean(parts,axis=0) if parts else np.zeros(12))
+        # Normalized chroma from a near-silent MP3 tail can otherwise
+        # contribute as much evidence as the attack of a note.
+        parts = [segment[i:i+8192] for i in range(0,len(segment)-1023,8192)]
+        energy = np.array([np.linalg.norm(part) for part in parts])
+        features.append(np.average([chroma(part) for part in parts], axis=0, weights=energy)
+                        if energy.any() else np.zeros(12))
     features=np.asarray(features)
     library=[]
     for i,name in enumerate(NAMES):
@@ -132,7 +142,7 @@ def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4):
         if not sections or sections[-1]['pattern']!=idx+1:
             sections.append(dict(seconds=round(float(times[i]),3),pattern=idx+1))
     hist = features.sum(axis=0)
-    hist[hist < .06 * hist.max()] = 0
+    hist[hist < .15 * hist.max()] = 0
     return dict(status='success',bpm=round(tempo,2),estimated_bpm=round(estimate,2),
                 pulse_strength=round(confidence,3),first_beat=round(start,3),
                 key=key_estimator(hist.tolist()),chords=chords,sections=sections,
