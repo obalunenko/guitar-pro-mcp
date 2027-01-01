@@ -61,6 +61,20 @@ def xml_part(p):
     part=node(root,'part',id='P1')
     ties=set()
     origins=set()
+    tempos = {}
+    if p.score:
+        for a in one(p.score.root, 'MasterTrack').getElementsByTagName('Automation'):
+            if value(a, 'Type') == 'Tempo':
+                bar = int(value(a, 'Bar', '0'))
+                num, den = signature(p, bar)
+                tick = round(float(value(a, 'Position', '0')) * 3840 * num / den)
+                tempos[bar, tick] = round(float(value(a, 'Value').split()[0]))
+    else:
+        tempos[0, 0] = p.song.tempo
+        for frame in p.frames:
+            change = frame.raw.effect.mixTableChange
+            if change and change.tempo:
+                tempos[frame.measure, frame.start] = change.tempo.value
     grouped=[[] for _ in range(p.count)]
     for b in reversed(p.frames):
         grouped[b.measure].append(b)
@@ -89,6 +103,11 @@ def xml_part(p):
                 spell(node(st,'staff-tuning',line=str(j)),x,'tuning-')
             if p.capo:
                 node(st,'capo',p.capo)
+        for (bar, tick), bpm in sorted(tempos.items()):
+            if bar == i:
+                sound = node(m, 'sound', tempo=str(bpm))
+                if tick:
+                    node(sound, 'offset', int(tick))
         cursor=0
         for b in reversed(grouped[i]):
             if b.start==0 and cursor:
@@ -140,6 +159,10 @@ def xml_part(p):
                         staccato=e.staccato
                         tap=b.raw.effect.slapEffect==g.SlapEffect.tapping
                         finger=e.leftHandFinger.value
+                    if (children(n.raw, 'Vibrato') if p.score else e.vibrato):
+                        node(tech, 'other-technical', 'vibrato')
+                    if ('PalmMuted' in marks if p.score else e.palmMute):
+                        node(tech, 'other-technical', 'palm mute')
                     if natural:
                         node(node(tech,'harmonic'),'natural')
                     if bend>0:
@@ -211,7 +234,19 @@ def read_part(path,index):
             t.strings=[g.GuitarString(j,x) for j,x in enumerate(pitches,1)]
         cursor=0
         ends=[0,0]
+        tempos = {}
         for x in m:
+            sound = x if x.tag == 'sound' else x.find('sound')
+            if sound is not None and 'tempo' in sound.attrib:
+                offset = sound.findtext('offset', x.findtext('offset','0'))
+                where = cursor + Fraction(int(offset)*960, div)
+                bpm = round(float(sound.attrib['tempo']))
+                if not 1 <= bpm <= 999:
+                    raise ValueError('Invalid tempo')
+                if i == 0 and where == 0:
+                    song.tempo = bpm
+                else:
+                    tempos[where] = bpm
             if x.tag in ('forward','backup'):
                 cursor+=Fraction(int(x.findtext('duration'))*960,div)*(1 if x.tag=='forward' else -1)
                 continue
@@ -264,6 +299,9 @@ def read_part(path,index):
             effect=b.notes[-1].effect
             effect.staccato=x.find('notations/articulations/staccato') is not None
             if tech is not None:
+                marks = {entry.text for entry in tech.findall('other-technical')}
+                effect.vibrato = 'vibrato' in marks
+                effect.palmMute = 'palm mute' in marks
                 if tech.find('harmonic/natural') is not None:
                     effect.harmonic=g.NaturalHarmonic()
                 if tech.find('tap') is not None:
@@ -276,6 +314,14 @@ def read_part(path,index):
                         raise ValueError('Unsupported bend amount')
                     effect.bend=g.BendEffect(g.BendType.bend,round(amount*100),
                         [g.BendPoint(0,0),g.BendPoint(12,round(amount*2))])
+        for voice in t.measures[i].voices:
+            for beat in voice.beats:
+                at = beat.start - h.start
+                if at in tempos:
+                    beat.effect.mixTableChange = g.MixTableChange(
+                        tempo=g.MixTableItem(tempos.pop(at)), hideTempo=False)
+        if tempos:
+            raise ValueError('Tempo change must align with a beat or rest')
     return song
 
 

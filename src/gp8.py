@@ -1,5 +1,7 @@
 """Native GP8 archive operations, independent of the legacy GP3-5 session."""
 import os
+from contextlib import contextmanager
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from project_io import write_project, audio_features
 from fractions import Fraction
@@ -50,10 +52,20 @@ def tuning(t):
     return [int(s) for s in value(p['Tuning'],'Pitches').split()][::-1]
 
 
+def partial_capo(t):
+    staff = one(one(t, 'Staves'), 'Staff')
+    properties = props(staff)
+    amount = int(value(properties['PartialCapoFret'], 'Fret', '0')) if 'PartialCapoFret' in properties else 0
+    mask = value(properties['PartialCapoStringFlags'], 'Bitset') if 'PartialCapoStringFlags' in properties else ''
+    strings = [i for i, flag in enumerate(mask, 1) if flag == '1']
+    return dict(fret=amount, strings=strings)
+
+
 def capo(t):
     p=props(one(one(t,'Staves'),'Staff'))
-    if 'PartialCapoFret' in p and int(value(p['PartialCapoFret'],'Fret','0')):
-        raise ValueError('Partial capo is unsupported')
+    partial = partial_capo(t)
+    if partial['fret'] and partial['strings']:
+        raise ValueError('Remove partial capo with set_capo before recalculating pitches')
     return int(value(p['CapoFret'],'Fret','0')) if 'CapoFret' in p else 0
 
 
@@ -280,7 +292,42 @@ class Score:
                         grace=value(b,'GraceNotes'),dynamic=value(b,'Dynamic'),notes=notes))
         return dict(title=value(one(self.root,'Score'),'Title'),measures=len(self.bars),
                     audio_features=audio_features(self.path,self.doc),
-                    tracks=[value(track,'Name') for track in self.ts],tuning=pitches,beats=result)
+                    tracks=[value(track,'Name') for track in self.ts],tuning=pitches,partial_capo=partial_capo(t),beats=result)
+
+    def tied_changes(self, ti, edit):
+        """Resolve the complete tie before cloning any shared GPIF references."""
+        def lookup(mi, bi):
+            voice = self.ref(self.bar(ti, mi), 'Voices', 'Voice', edit.voice)
+            if voice is None:
+                raise ValueError('No voice in tie chain')
+            ids = value(voice, 'Beats').split()
+            if bi < 0:
+                bi += len(ids)
+            if not 0 <= bi < len(ids):
+                raise ValueError('Invalid beat in tie chain')
+            beat = self.table['Beat'][ids[bi]]
+            for nid in value(beat, 'Notes').split():
+                note = self.table['Note'][nid]
+                if len(tuning(self.ts[ti])) - int(value(props(note)['String'], 'String')) == edit.string:
+                    return bi, len(ids), children(note, 'Tie')
+            raise ValueError('No note on this string')
+
+        mi, bi = edit.measure, edit.beat
+        _, _, ties = lookup(mi, bi)
+        if not ties:
+            return [edit]
+        self.validate_ties(ti, edit.voice)
+        while ties and ties[0].getAttribute('destination') == 'true':
+            if bi == 0:
+                mi -= 1
+            bi, _, ties = lookup(mi, bi - 1)
+        result = []
+        while True:
+            bi, size, ties = lookup(mi, bi)
+            result.append(edit.model_copy(update=dict(measure=mi, beat=bi)))
+            if not ties or ties[0].getAttribute('origin') != 'true':
+                return result
+            mi, bi = (mi + 1, 0) if bi + 1 == size else (mi, bi + 1)
 
     def change(self,ti,x):
         bar=self.bar(ti,x.measure,True)
@@ -292,7 +339,6 @@ class Score:
         dest=x.new_string or x.string
         if dest!=x.string and dest in strings: raise ValueError('String occupied')
         n=self.ref(b,'Notes','Note',strings.index(x.string),True)
-        if children(n,'Tie'): raise ValueError('Edit tied notes as a whole voice')
         if children(n,'Trill'): raise ValueError('Rewrite trill and target together')
         pitch(n,t,dest,x.fret)
         if value(props(n).get('HarmonicType',n),'HType')=='Natural':
@@ -363,14 +409,42 @@ class Score:
                 pending=origins
         if pending: raise ValueError('Tie has no destination')
 
-    def save(self,dst):
+    def save(self,dst, *, track_history=True):
         target=Path(dst)
         if target.suffix.lower()!='.gp': raise ValueError('Use .gp')
         def verify(path):
             if len(Score(path).bars) != len(self.bars):
                 raise ValueError("Verification failed")
-        write_project(self.path, target, self.doc, verify)
+        write_project(self.path, target, self.doc, verify, track_history=track_history)
         return dict(status='success',path=str(target),measures=len(self.bars))
+
+
+@contextmanager
+def blank_score():
+    if TEMPLATE.is_file() or os.getenv('GP8_TEMPLATE'):
+        yield Score(TEMPLATE)
+        return
+    import guitarpro
+    from formats import convert
+    with TemporaryDirectory() as folder:
+        legacy = Path(folder) / 'empty.gp5'
+        native = Path(folder) / 'empty.gp'
+        song = guitarpro.models.Song()
+        song.tracks[0].name = 'Electric Guitar'
+        song.tracks[0].channel.instrument = 29
+        guitarpro.write(song, str(legacy))
+        convert(legacy, native)
+        score = Score(native)
+        autos = one(one(score.root, 'MasterTrack'), 'Automations')
+        for duplicate in children(autos, 'Automation')[1:]:
+            autos.removeChild(duplicate)
+        track = score.ts[0]
+        set_text(one(track, 'AudioEngineState'), 'RSE')
+        sound = one(one(track, 'Sounds'), 'Sound')
+        engine = add(sound, 'RSE')
+        add(engine, 'SoundbankPatch', 'Classic-Guitar')
+        add(engine, 'EffectChain')
+        yield score
 
 
 def register_gp8(mcp):
@@ -385,7 +459,11 @@ def register_gp8(mcp):
         """Change frets or strings of existing guitar notes in a new GP8 copy, keeping articulation and RSE. Use read_gp8_score indices."""
         if not changes: raise ValueError('Supply at least one edit')
         s=Score(file_path)
-        for item in changes: s.change(track_index,item)
+        for item in changes:
+            for linked in s.tied_changes(track_index, item):
+                s.change(track_index, linked)
+        for voice in {item.voice for item in changes}:
+            s.validate_ties(track_index, voice)
         return s.save(output_path)
 
     @mcp.tool()
@@ -406,14 +484,15 @@ def register_gp8(mcp):
                          artist:str='',tempo:int=Field(120,ge=20,le=400),
                          tuning_high_first:list[int]|None=None,numerator:int=Field(4,ge=1,le=32),
                          denominator:Literal[2,4,8,16]=4)->dict:
-        """New native GP8 six-string lead guitar from a local GP8_TEMPLATE. Each bar is a list of beats. Supply complete bars, including explicit rests."""
+        """New native GP8 six-string lead guitar with optional GP8_TEMPLATE. Each bar is a list of beats. Supply complete bars, including explicit rests."""
         if not bars: raise ValueError('Supply bars')
         pitches=STANDARD if tuning_high_first is None else tuning_high_first
         if len(pitches)!=6 or any(p<0 or p>127 for p in pitches): raise ValueError('Six MIDI pitches required')
-        if not TEMPLATE.is_file():
-            raise ValueError('Set GP8_TEMPLATE to a local one-bar, six-string GP8 guitar template')
-        s=Score(TEMPLATE)
-        if audio_features(TEMPLATE, s.doc):
+        with blank_score() as s:
+            return populate(output_path, s, bars, title, artist, tempo, pitches, numerator, denominator)
+
+    def populate(output_path, s, bars, title, artist, tempo, pitches, numerator, denominator):
+        if audio_features(s.path, s.doc):
             raise ValueError("Use a blank template without backing audio or sync points")
         if len(s.ts)!=1 or len(s.bars)!=1 or len(tuning(s.ts[0]))!=6:
             raise ValueError('Expected a single six-string track and one bar')
@@ -449,4 +528,4 @@ def register_gp8(mcp):
             add(b,'Voices','-1 -1 -1 -1')
             s.replace(0,mi,0,beats,clone=False)
         s.validate_ties(0,0)
-        return s.save(output_path)
+        return s.save(output_path, track_history=False)

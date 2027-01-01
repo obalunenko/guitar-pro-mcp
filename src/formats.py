@@ -27,12 +27,19 @@ def midi_part(path,track_index,tuning):
     midi=mido.MidiFile(path)
     if midi.type==2 or midi.ticks_per_beat<=0 or not 0<=track_index<len(midi.tracks):
         raise ValueError('Select a synchronous MIDI track')
-    tempo=120
+    tempos = {0: 120}
+    meters = {0: (4, 4)}
+    tick = 0
     for msg in mido.merge_tracks(midi.tracks):
-        if msg.type=='set_tempo':
-            tempo=round(mido.tempo2bpm(msg.tempo))
-            break
-    song=g.Song(tempo=tempo)
+        tick += msg.time
+        pos = round(Fraction(tick * 4, midi.ticks_per_beat))
+        if msg.type == 'set_tempo':
+            tempos[pos] = round(mido.tempo2bpm(msg.tempo))
+        if msg.type == 'time_signature':
+            if not 1 <= msg.numerator <= 32 or msg.denominator not in (1, 2, 4, 8, 16):
+                raise ValueError('Unsupported MIDI meter')
+            meters[pos] = (msg.numerator, msg.denominator)
+    song=g.Song(tempo=tempos[0])
     t=song.tracks[0]
     t.strings=[g.GuitarString(i,x) for i,x in enumerate(tuning,1)]
     t.name=midi.tracks[track_index].name or 'MIDI guitar'
@@ -58,7 +65,18 @@ def midi_part(path,track_index,tuning):
     if end>16384:
         raise ValueError('Maximum 1024 measures')
     from fretboard import candidates
-    slots=[[] for _ in range(((end+15)//16)*16)]
+    starts = {}
+    size = 0
+    meter = meters[0]
+    while size < end:
+        if len(starts) >= 1024:
+            raise ValueError('Maximum 1024 measures')
+        meter = meters.get(size, meter)
+        starts[size] = meter
+        size += meter[0] * 16 // meter[1]
+    if any(pos not in starts for pos in meters if pos < end):
+        raise ValueError('MIDI meter change inside a measure')
+    slots=[[] for _ in range(size)]
     for start,stop,note,velocity in sorted(events):
         for j in range(start,stop):
             slots[j].append((start,note,velocity))
@@ -66,14 +84,19 @@ def midi_part(path,track_index,tuning):
                 raise ValueError('More simultaneous notes than strings')
     last={}
     for j,slot in enumerate(slots):
-        if j and j%16==0:
+        if j and j in starts:
             song.newMeasure()
             h=song.measureHeaders[-1]
             h.number=len(song.measureHeaders)
             h.start=song.measureHeaders[-2].end
+        if j in starts:
+            num, den = starts[j]
+            song.measureHeaders[-1].timeSignature = g.TimeSignature(num, g.Duration(den))
         v=t.measures[-1].voices[0]
         b=g.Beat(v,start=960+j*240,duration=g.Duration(16),
                  status=g.BeatStatus.normal if slot else g.BeatStatus.rest)
+        if j and j in tempos:
+            b.effect.mixTableChange = g.MixTableChange(tempo=g.MixTableItem(tempos[j]), hideTempo=False)
         v.beats.append(b)
         ns=[]
         for key in slot:
@@ -97,7 +120,7 @@ def register_formats(mcp,c):
 
     @mcp.tool()
     def import_midi(file_path:str,track_index:int=0,tuning_high_first:list[int]|None=None)->dict:
-        """Load a pitched MIDI track into the legacy session. Quantizes to sixteenths, 4/4, first tempo."""
+        """Load a pitched MIDI track into the legacy session. Quantizes to sixteenths, preserving meter and tempo changes."""
         pitches=tuning_high_first or [64,59,55,50,45,40]
         if not 1<=len(pitches)<=7 or any(not 0<=x<=127 for x in pitches):
             raise ValueError('Invalid tuning')

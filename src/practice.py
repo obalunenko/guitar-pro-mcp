@@ -6,7 +6,7 @@ from difflib import unified_diff
 import json
 import guitarpro as gp
 from guitarpro import models as g
-from gp8 import prop, children, value
+from gp8 import prop, children, value, one, Score, tuning, partial_capo
 from gp8_project import put
 from positions import Part
 from fretboard import issues
@@ -128,8 +128,25 @@ def register_practice(mcp,c):
         return result
 
     @mcp.tool()
-    def set_capo(fret:int,track_index:int=0,source:str|None=None,output_path:str|None=None)->dict:
-        """Set full capo while retaining fret numbers relative to it."""
+    def set_capo(fret:int,track_index:int=0,source:str|None=None,output_path:str|None=None,
+                 strings:list[int]|None=None)->dict:
+        """Set a full capo, or a partial GP8 capo on strings (1=highest). Use strings=[] and fret=0 to clear only the partial capo."""
+        if strings is not None:
+            if not source or not output_path:
+                raise ValueError('Partial capo requires a native GP8 source and a new output')
+            score = Score(source)
+            if not 0 <= track_index < len(score.ts):
+                raise ValueError('Invalid track')
+            track = score.ts[track_index]
+            size = len(tuning(track))
+            if (not 0 <= fret <= 24 or bool(fret) != bool(strings) or len(strings) != len(set(strings))
+                    or any(not 1 <= st <= size for st in strings)):
+                raise ValueError('Use distinct strings and a positive fret, or [] and zero')
+            staff = one(one(track, 'Staves'), 'Staff')
+            prop(staff, 'PartialCapoFret', 'Fret', fret)
+            prop(staff, 'PartialCapoStringFlags', 'Bitset',
+                 ''.join('1' if i in strings else '0' for i in range(1, size + 1)))
+            return dict(score.save(output_path), partial_capo=partial_capo(track))
         p=Part(c,track_index,source)
         if not 0<=fret<=min(12,p.limit):
             raise ValueError('Invalid capo')
@@ -144,7 +161,7 @@ def register_practice(mcp,c):
     @mcp.tool()
     def score_versions(action:Literal['compare','undo','redo','checkpoint'],file_path:str,
                        other_path:str|None=None,output_path:str|None=None,track_index:int=0)->dict:
-        """Compare TAB, checkpoint or undo/redo into new files. Omit other_path to follow native edits in this server session."""
+        """Compare TAB, checkpoint or undo/redo into new files. Omit other_path to follow native edits across restarts while source files remain available."""
         if action=='compare':
             def dump(path):
                 if not path:

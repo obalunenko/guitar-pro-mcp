@@ -101,6 +101,7 @@ class Preset(Strict):
 
 class Switch(Strict):
     bar: Index
+    position: float = Field(0, ge=0, lt=1, allow_inf_nan=False)
     sound_index: Index
 
 
@@ -259,6 +260,14 @@ def sound_key(sound):
     return ';'.join(parts)
 
 
+def amp_start(model):
+    """Editable starting values, not factory patches."""
+    if model == STACK:
+        return list(map(float, dict(CHAIN)[STACK].split()))
+    return [0.0 if key in ('channel', 'reverb', 'speed', 'depth', 'intensity', 'ultra_lo', 'ultra_hi')
+            else 0.35 if key in ('gain', 'volume', 'master') else 0.5 for key in CONTROLS[model]]
+
+
 def register_engine(mcp):
     @mcp.tool()
     def list_gp8_effects(file_path: str | None = None) -> dict:
@@ -266,7 +275,8 @@ def register_engine(mcp):
         counts = catalog(read(file_path) if file_path else None)
         return ok([dict(id=k, counts=sorted(v), amp=k in AMPLIFIERS,
                         controls={name:i for i,name in enumerate(CONTROLS.get(k, []))},
-                        channels=CHANNELS.get(k, {}))
+                        channels=CHANNELS.get(k, {}),
+                        starting_parameters=amp_start(k) if k in AMPLIFIERS else None)
                    for k,v in sorted(counts.items())])
 
     @mcp.tool()
@@ -319,7 +329,7 @@ def register_engine(mcp):
                     parameters: list[Unit] | None = None, track_index: Index = 0,
                     sound_index: Index = 0, effect_index: Index | None = None,
                     controls: dict[str,Unit] | None = None) -> dict:
-        """Patch named controls on the current amp, e.g. controls={"gain":0.8,"middle":0.6}. Omit amp_id to keep the model. New non-Stack models require a full array."""
+        """Patch named controls on the current amp, e.g. controls={"gain":0.8,"middle":0.6}. Omit amp_id to keep the model. Omit the array to use model starting values."""
         doc, _, _, chain = select(file_path, track_index, sound_index)
         amps = [e for e in items(chain) if e.getAttribute('id') in AMPLIFIERS]
         if effect_index is not None:
@@ -344,9 +354,7 @@ def register_engine(mcp):
             put(old, 'Parameters', ' '.join(patch_controls(amp_id, vals, controls)))
             return save(doc, file_path, output_path)
         if parameters is None:
-            if amp_id != STACK:
-                raise ValueError('Supply all amplifier parameters')
-            parameters = dict(CHAIN)[STACK].split()
+            parameters = amp_start(amp_id)
         if controls:
             parameters = patch_controls(amp_id, parameters, controls)
         node = build(doc, Effect(id=amp_id,parameters=parameters))
@@ -424,29 +432,52 @@ def register_engine(mcp):
         return dict(save(doc,file_path,output_path),sound_index=index)
 
     @mcp.tool()
+    def copy_gp8_sound(file_path: str, donor_path: str, output_path: str, name: str,
+                       track_index: Index = 0, donor_track: Index = 0, donor_sound: Index = 0) -> dict:
+        """Append an entire native RSE sound including its soundbank, pickup settings and effect XML."""
+        doc = read(file_path)
+        track = at(tracks(doc), track_index, 'track')
+        _, source, sound, _ = select(donor_path, donor_track, donor_sound)
+        name = name.strip()
+        if not name or ';' in name or any(value(s, 'Name') == name for s in sounds(track)):
+            raise ValueError('Choose a unique sound name without semicolons')
+        if value(one(source, 'InstrumentSet'), 'Type') != value(one(track, 'InstrumentSet'), 'Type'):
+            raise ValueError('Use matching instrument types')
+        if sound.getElementsByTagName('AssetId'):
+            raise ValueError('Cannot transfer external assets')
+        copy = doc.importNode(sound, True)
+        cdata(copy, 'Name', name)
+        cdata(copy, 'Label', name)
+        put(copy, 'Role', 'User')
+        sound_key(copy)
+        index = len(sounds(track))
+        one(track, 'Sounds').appendChild(copy)
+        return dict(save(doc, file_path, output_path), sound_index=index)
+
+    @mcp.tool()
     def set_gp8_sound_automation(file_path: str, output_path: str, changes: list[Switch],
                                  track_index: Index = 0) -> dict:
-        """Switch existing sounds at bar starts. Preserve other automation events. Use zero-based indexes."""
+        """Switch sounds at a bar and optional fractional position in [0,1). Preserve other automation events. Use zero-based indexes."""
         doc = read(file_path)
         track = at(tracks(doc),track_index,'track')
         bars = children(one(doc.documentElement,'MasterBars'),'MasterBar')
         group = one(track,'Automations') if children(track,'Automations') else add(track,'Automations')
-        if not changes or len({x.bar for x in changes})!=len(changes):
-            raise ValueError('Supply one change per selected bar')
+        if not changes or len({(x.bar,x.position) for x in changes})!=len(changes):
+            raise ValueError('Supply one change per position')
         if value(track,'ForcedSound','-1')!='-1':
             raise ValueError('Disable forced sound before automating this track')
-        for change in sorted(changes,key=lambda x:x.bar):
+        for change in sorted(changes,key=lambda x:(x.bar,x.position)):
             at(bars,change.bar,'bar')
             sound = at(sounds(track),change.sound_index,'sound')
             key = sound_key(sound)
-            pos = (change.bar,0)
+            pos = (change.bar,change.position)
             for a in children(group,'Automation'):
                 if (value(a,'Type')=='Sound' and int(value(a,'Bar','0'))==change.bar
-                        and float(value(a,'Position','0'))==0):
+                        and float(value(a,'Position','0'))==change.position):
                     group.removeChild(a)
             event = add(group,'Automation')
             for tag,v in [('Type','Sound'),('Linear','false'),('Bar',change.bar),
-                          ('Position',0),('Visible','true')]:
+                          ('Position',change.position or 0),('Visible','true')]:
                 add(event,tag,v)
             cdata(event,'Value',key)
             for a in children(group,'Automation'):

@@ -11,7 +11,7 @@ def make_fixture(path):
         z.writestr('Content/score.gpif', """<GPIF>
         <GPVersion>8.1.5</GPVersion><Score><Title/><Artist/></Score>
         <MasterTrack><Tracks>0</Tracks><Automations><Automation><Type>Tempo</Type><Value>120 2</Value></Automation></Automations></MasterTrack>
-        <Tracks><Track id="0"><Name>Fixture</Name><PlaybackState>Default</PlaybackState>
+        <Tracks><Track id="0"><Name>Fixture</Name><InstrumentSet><Type>electricGuitar</Type></InstrumentSet><PlaybackState>Default</PlaybackState>
         <RSE><ChannelStrip version="E56"><Parameters>0 0 0 0 0 0 0 0 0 0 0 0.5 0.5 0 0 0</Parameters>
         <Automations><Automation><Type>DSPParam_12</Type><Bar>0</Bar><Position>0</Position><Value>0.5</Value></Automation></Automations>
         </ChannelStrip></RSE><Staves><Staff><Properties>
@@ -26,7 +26,7 @@ async def test(d):
     import os
     fixture = d / 'fixture.gp'
     make_fixture(fixture)
-    server=StdioServerParameters(command=sys.executable,env={**({'COVERAGE_PROCESS_START':os.environ['COVERAGE_PROCESS_START']} if 'COVERAGE_PROCESS_START' in os.environ else {}),'GP8_TEMPLATE':os.getenv('GP8_TEMPLATE',str(fixture))},args=[str(Path.cwd()/'guitar_pro_stdio.py')])
+    server=StdioServerParameters(command=sys.executable,env={'GP_MCP_HOME':str(d/'history'),'MPLCONFIGDIR':str(d/'mpl'),**({'COVERAGE_PROCESS_START':os.environ['COVERAGE_PROCESS_START']} if 'COVERAGE_PROCESS_START' in os.environ else {}),'GP8_TEMPLATE':os.getenv('GP8_TEMPLATE',str(fixture))},args=[str(Path.cwd()/'guitar_pro_stdio.py')])
     async with stdio_client(server) as (r,w),ClientSession(r,w) as s:
         await s.initialize()
         tools=(await s.list_tools()).tools
@@ -56,7 +56,7 @@ async def test(d):
             assert all(zin.read(n)==zout.read(n) for n in zin.namelist() if n!='Content/score.gpif')
         off=await call('set_gp8_guitar_sound',file_path=dest,output_path=str(d/'dry.gp'),preset='keep',delay=False)
         assert off[0]['effects']==info[0]['effects'][:3]
-        assert len(tools)==76
+        assert len(tools)==77
         a,b,c=[str(d/f'{x}.gp') for x in 'abc']
         bars=[[{'notes':[{'string':1,'fret':5,'palm_mute':True}]},
                {'notes':[{'string':1,'fret':6,'tapping':True}]},
@@ -66,6 +66,9 @@ async def test(d):
                {'duration':8},{'duration':4,'notes':[{'string':2,'fret':7,'bend':2}]},
                {'duration':2,'notes':[{'string':2,'fret':9,'vibrato':True}]}]]
         await call('create_gp8_score',output_path=a,bars=bars,title='GP8 Native',tempo=96)
+        copy_path = str(d/'copy.gp')
+        copied = await call('copy_gp8_sound',file_path=a,donor_path=a,output_path=copy_path,name='Copy')
+        assert copied['sound_index'] == 1
         assert (await call("get_measures",source=a))["frames"][0]["notes"][0]["midi"]==69
         await call("suggest_fingering",source=a,apply=True,output_path=str(d/"positions.gp"))
         mult=str(d/"poly.gp")
@@ -429,6 +432,6 @@ async def test(d):
             assert native['bars'][0]['beats']==['C','F','G','C']
             assert native['bars'][0]['chord'] is None
             print('music21 GP5/GP8 OK')
-        print('GP upgrade OK: 76 tools, 2 tracks, 27 effects, GP5/JSON, validation')
+        print('GP upgrade OK: 77 tools, 2 tracks, 27 effects, GP5/JSON, validation')
 with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(asyncio.wait_for(test(Path(tmp)),60))

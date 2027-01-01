@@ -15,6 +15,7 @@ class FileOperationsController(GuitarProMixin):
         try:
             logger.info(f"Loading Guitar Pro file: {file_path}")
             self.current_song = parse(file_path)
+            self._version_source = (self.current_song, Path(file_path).resolve())
             
             # Log song details
             logger.info(f"File loaded successfully. Song details:")
@@ -64,6 +65,14 @@ class FileOperationsController(GuitarProMixin):
             if len(parsed.tracks) != len(self.current_song.tracks):
                 raise ValueError("Track count changed during serialization")
             os.replace(temp, target)
+        previous, source = getattr(self, "_version_source", (None, None))
+        if previous is self.current_song and source.suffix == target.suffix:
+            from history import remember
+            try:
+                remember(source, target)
+            except OSError:
+                logger.warning("Previous score unavailable for undo")
+        self._version_source = (self.current_song, target.resolve())
             
     def export_to_midi(self, file_path: str) -> bool:
         """

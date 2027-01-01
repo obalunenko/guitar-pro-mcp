@@ -106,14 +106,15 @@ def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4):
     features=np.asarray(features)
     library=[]
     for i,name in enumerate(NAMES):
-        for third,suffix in [(4,''),(3,'m')]:
+        for intervals,suffix in [((4,7),''), ((3,7),'m'), ((4,7,10),'7'), ((4,7,11),'maj7'),
+                                 ((3,7,10),'m7'), ((2,7),'sus2'), ((5,7),'sus4'), ((3,6),'dim')]:
             vec=np.zeros(12)
-            vec[[i,(i+third)%12,(i+7)%12]]=1/math.sqrt(3)
+            vec[[i]+[(i+k)%12 for k in intervals]]=1/math.sqrt(1+len(intervals))
             library.append((name+suffix,vec))
     chords=[]
     for t,f in zip(times,features):
         strength,label=max((float(f@v),name) for name,v in library)
-        if strength<.68:
+        if strength<.68 or np.count_nonzero(f > .12*f.max()) < 3:
             label=None
         if not chords or chords[-1]['chord']!=label:
             chords.append(dict(seconds=round(float(t),3),chord=label,similarity=round(strength,3)))
@@ -130,7 +131,9 @@ def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4):
             patterns.append(v)
         if not sections or sections[-1]['pattern']!=idx+1:
             sections.append(dict(seconds=round(float(times[i]),3),pattern=idx+1))
+    hist = features.sum(axis=0)
+    hist[hist < .06 * hist.max()] = 0
     return dict(status='success',bpm=round(tempo,2),estimated_bpm=round(estimate,2),
                 pulse_strength=round(confidence,3),first_beat=round(start,3),
-                key=key_estimator(features.sum(axis=0).tolist()),chords=chords,sections=sections,
+                key=key_estimator(hist.tolist()),chords=chords,sections=sections,
                 bar_seconds=[round(float(t),4) for t in times[::beats_per_bar]])
