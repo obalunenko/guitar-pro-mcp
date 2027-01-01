@@ -30,8 +30,8 @@ Releases live under `~/.local/share/guitar-pro-mcp` by default. Override with
 `GP_MCP_HOME` for a separate release directory. To isolate Codex settings too,
 set `CODEX_HOME` to a separate Codex profile. Older releases stay on disk.
 The installer copies the registered GP8 template or falls back to the checkout's
-`src/template.gp`. Set `GP8_TEMPLATE` to override it. Installation without a
-template still supports existing files. Custom settings such as tool allowlists
+`src/template.gp`. Set `GP8_TEMPLATE` to override it. Without a template the server
+generates an empty electric guitar score with alphaTab. Custom settings such as tool allowlists
 and additional environment variables stop automatic replacement.
 
 ## Run from a checkout
@@ -58,14 +58,14 @@ Use absolute paths and a new output filename for each write. Measures, beats, vo
 
 | Tool | Scope |
 | --- | --- |
-| `create_gp8_score` | Create one six-string electric guitar track from complete bars using a local template |
+| `create_gp8_score` | Create one six-string electric guitar track from complete bars using an optional local template |
 | `read_gp8_score` | Inspect notes, rests and effects on a single-staff fretted track |
 | `edit_gp8_notes` | Change frets and strings while keeping existing articulations |
 | `write_gp8_bars` | Replace a whole voice in existing bars, including its previous beat markings |
 | `get_gp8_sounds` | Inspect the RSE chain |
 | `set_gp8_guitar_sound` | Apply the distortion preset or keep other effects and adjust digital delay |
 
-Partial capo and tied-note pitch edits are unsupported. Edits can leave unused XML entries. The archive limit is 128 MiB uncompressed. For creation, set the server environment variable `GP8_TEMPLATE` to an absolute path to your own blank GP8 file with one six-string electric guitar track, one bar and one tempo automation. Alternatively use `src/template.gp` in a checkout. The template is local and excluded from version control. New scores inherit its sound chain, metadata and embedded assets. Use a dedicated clean template. Reading and editing existing scores require no template.
+Editing a tied note updates its whole chain across bar lines. Apply one edit per chain. Edits can leave unused XML entries. The archive limit is 128 MiB uncompressed. To customize new scores, set the server environment variable `GP8_TEMPLATE` to an absolute path to your own blank GP8 file with one six-string electric guitar track, one bar and one tempo automation. Alternatively use `src/template.gp` in a checkout. The template is local and excluded from version control. New scores inherit its sound chain, metadata and embedded assets. Use a dedicated clean template. Reading and editing existing scores require no template.
 
 GP8 and RSE writes validate a temporary archive and publish it using a hard link on the same filesystem. Existing files are never replaced. Use a local filesystem supporting hard links. The reader reports detected backing audio and sync points in `audio_features`. Replacing bars in flagged projects requires `allow_lossy=true`. Check synchronization in Guitar Pro afterwards.
 
@@ -79,11 +79,12 @@ Each edit takes an input `file_path` and an unused `output_path`. Use the result
 | `get_gp8_effect_chain` | Read slots, bypass state, initial mixer and track sound events. Empty slots read as null. |
 | `set_gp8_effect_chain` | Replace up to six slots in order. Each entry has id, parameters and optional bypass. An empty array clears the chain. |
 | `set_gp8_effect_parameters` | Patch one effect by control name or slot. Example patch for the third parameter is `{"2":0.23}`. Toggle bypass independently. |
-| `set_gp8_amp` | Replace the selected amp or append one. A06_StackBritishStack has built-in settings. Supply the complete normalized array for other models. Use controls to patch the current amp by name. |
+| `set_gp8_amp` | Replace the selected amp or append one. All 12 listed amps have editable starting values. These are project defaults rather than factory presets. See starting_parameters in list_gp8_effects. Use controls to patch the current amp by name. |
 | `set_gp8_mixer` | Change volume and pan on E56 strips and update their start events. Center is 0.5. Playback state is Default, Mute or Solo. Later events are retained. |
 | `save_gp8_preset` | Write a new `preset_path` in gp8-chain-1 JSON format. Stores effect order, values and bypass. Excludes empty slots, soundbanks, automation and mixer. |
 | `load_gp8_preset` | Apply a JSON chain to an existing sound or pass `new_sound_name` to clone it with a distinct label and return its index. |
-| `set_gp8_sound_automation` | Switch sounds at bar starts using `changes`. Keep changes within bars. Forced sound selection must be disabled. |
+| `copy_gp8_sound` | Append a complete sound from a compatible GP8 donor. Specify donor_path, donor_track, donor_sound and a unique name. Requires installed soundbanks. External assets are excluded. |
+| `set_gp8_sound_automation` | Use bar, sound_index and optional fractional position (0 inclusive to 1 exclusive) in each change. Other positions are preserved. Forced sound selection must be disabled. |
 
 Example workflow for a two-bar project with one existing sound. Save a chain to JSON, then use the following arguments to create a second sound and schedule it.
 
@@ -516,8 +517,9 @@ string. Omit `source` for the in-memory legacy session. Pass a native GP8
   take effect immediately in the working session.
 - `export_musicxml` writes selected TAB parts. `import_musicxml` replaces the
   legacy session with selected score-partwise parts (up to seven strings, two voices,
-  explicit rests, single dots and supported tuplets). Audio, RSE, tempo maps
-  and complex playing effects are outside this exchange format.
+  explicit rests, single dots and supported tuplets). Tempo events on beat boundaries are supported. Vibrato and palm mute
+  use other-technical text for round trips through this server. Audio, RSE and
+  complex playing effects can be lost.
 - `create_guitar_part` accepts aligned numeric ASCII rows or compact string:fret
   tokens separated by spaces, plus for a chord and dash for a rest. Aligned TAB
   uses equal durations per attack. Bars are regrouped into 4/4. Alternatively use
@@ -533,7 +535,7 @@ string. Omit `source` for the in-memory legacy session. Pass a native GP8
 ## Score operations and practice
 
 - `edit_gp8_timeline` inserts or deletes bars, imports a fretted part from a
-  second GP8 with matching meters, or combines voices on a 64th-note grid.
+  second GP8 with matching meters, or combines voices using binary durations and common tuplets.
   The merge splits sustained notes using ties. Collisions, incompatible effects
   and unsupported subdivisions fail before publication. Check repeat boundaries,
   custom layouts, lyrics and automation after structural edits. Donor audio
@@ -545,18 +547,21 @@ string. Omit `source` for the in-memory legacy session. Pass a native GP8
   tempo. The plan assumes alternate picking and one finger per fret. Check chord
   fingerings and legato manually. Annotate writes the markings, simplify keeps
   the highest pitch per beat and voice, exercise repeats a range across the score.
-- `set_capo` uses a full capo and relative frets. Partial capos are unsupported.
-  `score_versions` tracks up to 256 native GP8 output links per server session. Compare shows tuning and timed TAB
-  differences. Undo and redo follow the edit history into new files. Keep source files intact. After restart or for GP5, provide a checkpoint via other_path.
+- `set_capo` uses a full capo and relative frets. For GP8, pass `strings=[2,3]` and `fret=2` to write partial capo flags without changing TAB. Clear with `strings=[]` and `fret=0`.
+  Remove partial capo before pitch-dependent edits. Check playback in Guitar Pro.
+  `score_versions` tracks up to 256 output links in `~/.local/share/guitar-pro-mcp/history.sqlite3`
+  or the server process's `GP_MCP_HOME` directory. It stores paths, hashes and redo links.
+  If storage is read-only, history stays in memory. Use separate output names for legacy saves. Compare shows tuning and timed TAB
+  differences. Undo and redo follow the edit history into new files. Keep source files intact. Use other_path for a manual checkpoint if history is unavailable.
 - `convert_to_gp8` uses alphaTab to convert GP6 GPX, GP7 and legacy scores to
   GP8. Expect playback and layout differences. `import_midi` reads one pitched
-  track into a 4/4 session at the first tempo with sixteenth-note quantization.
+  track with sixteenth-note quantization, bar-aligned meters and tempo changes.
   For MusicXML use track_indices or part_indices to exchange multiple parts.
   Basic bends, natural harmonics, tapping, staccato and fingering are supported.
 
 ## Local audio and export
 
-`analyze_audio` estimates the pulse, major/minor key, triad changes and repeated
+`analyze_audio` estimates the pulse, major/minor key, triads, suspended chords, seventh chords and repeated
 four-bar patterns from local WAV/MP3 input. The DSP module in src/audio_analysis.py
 has no MCP or GP dependency. Beat phase may be off by a beat or half/double time.
 Supply bpm, first_beat (seconds) and beats_per_bar to correct the grid. Patterns
@@ -564,14 +569,27 @@ are similarity groups, without verse or chorus labels. Limits are 20 minutes
 and 120 MiB. No recording is uploaded.
 
 `add_gp8_backing` embeds the original file in a new GP8 archive. Pass bpm and
-offset_seconds or one increasing bar_seconds timestamp per written measure.
-Use a linear arrangement without repeats. Review alignment in Guitar Pro.
+offset_seconds or one increasing bar_seconds timestamp per played measure.
+Repeated bars require separate timestamps in playback order, including alternate endings. Review alignment in Guitar Pro.
 The complete uncompressed project must fit the existing 128 MiB limit.
 
-`export_preview` accepts a new PDF, WAV or MP3 path. PDF shows string/fret positions
-spaced by time for one track. WAV/MP3 uses synthesized MIDI preview tones for
-the full score. It omits backing audio, RSE, controllers and pitch bends.
+`export_preview` accepts a new PDF, WAV or MP3 path. PDF uses alphaTab engraving
+and the bundled Bravura font to print staff and TAB together on A4.
+WAV/MP3 uses the alphaTab SoundFont synthesizer with pitch bends. Set
+`backing_volume` from 0 (default) to 2 for embedded WAV/MP3. The preview
+does not emulate RSE. For native sound, open the score in Guitar Pro 8 and
+choose File → Export → Audio. Check the count-in, metronome and track selection.
 MP3 encoding uses FFmpeg (system binary or imageio-ffmpeg).
+
+### Native acceptance checks
+
+Open a disposable score in GP8. Verify guitar tuning, bar duration, RSE
+and the selected sound on either side of a switch. Save As to a fresh path.
+Inspect both files with `read_gp8_score`, `get_gp8_effect_chain` and
+`node src/gp_backend/convert.mjs FILE inspect`. Compare the title, note
+effects, sync points and embedded audio bytes. GP8 can drop ordinary text
+in fields such as Title and EmbeddedFilePath, so preserve CDATA there.
+A successful alphaTab import alone does not verify native playback.
 
 ## Maintenance and releases
 

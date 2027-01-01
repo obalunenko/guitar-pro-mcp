@@ -45,7 +45,14 @@ def text(node):
 def set_text(node,value):
     while node.firstChild:
         node.removeChild(node.firstChild)
-    node.appendChild(node.ownerDocument.createTextNode(value))
+    if node.tagName in {'Title','SubTitle','Artist','Album','Music','Words','WordsAndMusic',
+                         'Copyright','Tabber','Notices','Instructions','Name','ShortName',
+                         'OriginalFilePath','EmbeddedFilePath','OriginalFileSha1','Text','Label'}:
+        if ']]>' in value:
+            raise ValueError('Invalid CDATA terminator')
+        node.appendChild(node.ownerDocument.createCDATASection(value))
+    else:
+        node.appendChild(node.ownerDocument.createTextNode(value))
 
 
 def tracks(doc):

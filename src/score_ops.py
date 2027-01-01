@@ -87,10 +87,18 @@ def import_track(s,donor,ti):
 
 
 def durations(ticks):
+    if ticks % 60:
+        for num, den in ((3,2),(5,4),(7,4),(9,8),(11,8),(13,8)):
+            scaled = ticks * Fraction(num, den)
+            if not scaled % 60:
+                for k, _, _ in durations(scaled):
+                    yield k, num, den
+                return
+        raise ValueError('Cannot express merged subdivision with supported tuplets')
     while ticks:
         for k in VALUES:
             if Fraction(3840,k)<=ticks:
-                yield k
+                yield k, 1, 1
                 ticks-=Fraction(3840,k)
                 break
         else:
@@ -121,8 +129,8 @@ def merge(s,ti,mi):
     points=sorted(edges)
     for left,right in zip(points,points[1:]):
         at=left
-        for k in durations(right-left):
-            end=at+Fraction(3840,k)
+        for k, num, den in durations(right-left):
+            end=at+Fraction(3840*den,k*num)
             active=[e for e in events if e[0]<=at<e[1] and value(e[2],'Notes')]
             starts=[b for start,_,b in active if start==at]
             if len(starts)>1 and any(children(b,'Whammy') or props(b) for b in starts):
@@ -134,6 +142,8 @@ def merge(s,ti,mi):
                 add(b,'Properties')
             r,rid=s.new('Rhythm')
             add(r,'NoteValue',VALUES[k])
+            if num != den:
+                add(r, 'PrimaryTuplet', num=num, den=den)
             group(b,'Rhythm').setAttribute('ref',rid)
             ids=[]
             strings=set()

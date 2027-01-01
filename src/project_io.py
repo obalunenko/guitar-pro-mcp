@@ -38,7 +38,7 @@ def audio_features(path, doc):
     return result
 
 
-def write_project(source, target, doc, verify, assets=None):
+def write_project(source, target, doc, verify, assets=None, *, track_history=True):
     payload = doc.toxml(encoding="utf-8")
     with staged(target) as temp:
         with ZipFile(source) as src, ZipFile(temp, "x") as out:
@@ -56,7 +56,8 @@ def write_project(source, target, doc, verify, assets=None):
         result=verify(temp)
     from history import remember
     try:
-        remember(source,target)
+        if track_history:
+            remember(source,target)
     except OSError:
         # A source can be removed after the verified output has been published.
         pass

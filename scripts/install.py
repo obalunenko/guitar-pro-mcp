@@ -121,7 +121,7 @@ def install(action, old):
             shutil.copyfile(source, target)
             run(python, "-c", "from gp8 import Score; Score('template.gp')", cwd=folder / "src")
         else:
-            print("No GP8 template. Creating new native scores will require GP8_TEMPLATE.")
+            print("Using built-in blank score generation via alphaTab.")
         (folder / "REVISION").write_text(sha)
     except BaseException:
         shutil.rmtree(folder)
