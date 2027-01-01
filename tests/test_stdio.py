@@ -173,10 +173,13 @@ class StdioTest(unittest.TestCase):
         call("import_musicxml",file_path=gp5+".xml")
         call("create_guitar_part",chords=["Am","E5"],duration=4,apply=True)
         assert call("analyze_harmony")["bars"][0]["beats"][0] is not None
+        pitched = [i for i, t in enumerate(exported.tracks) if any(m.type == "note_on" for m in t)]
+        imported = call("import_midi", file_path=midi, track_indices=pitched)
+        self.assertEqual(imported["tracks"], 1)
         self.assertEqual(called | {
             "export_preview","analyze_audio","add_gp8_backing",
             "copy_gp8_sound","import_gp8_effects",
-            "convert_to_gp8","import_midi",
+            "convert_to_gp8",
             "practice_track","set_capo","score_versions",
             "edit_gp8_timeline","automate_gp8_mix",
             'list_gp8_effects',

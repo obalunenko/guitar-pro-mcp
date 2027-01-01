@@ -1,5 +1,7 @@
 """Import file formats into the existing GP8 or legacy editing pipelines."""
 from pathlib import Path
+from types import SimpleNamespace
+from arrange import duplicate
 from fractions import Fraction
 import subprocess
 import mido
@@ -24,8 +26,17 @@ def convert(source,output):
 
 
 def midi_part(path,track_index,tuning):
-    midi=mido.MidiFile(path)
-    if midi.type==2 or midi.ticks_per_beat<=0 or not 0<=track_index<len(midi.tracks):
+    return midi_tracks(path, [track_index], [tuning])
+
+
+def midi_tracks(path, indices, tunings):
+    if not 1 <= len(indices) <= 16 or len(set(indices)) != len(indices):
+        raise ValueError("Select 1..16 distinct tracks")
+    if len(indices) != len(tunings) or any(not 1 <= len(t) <= 7 or
+            any(not 0 <= pitch <= 127 for pitch in t) for t in tunings):
+        raise ValueError("Supply one valid legacy tuning per selected track")
+    midi = mido.MidiFile(path)
+    if midi.type==2 or midi.ticks_per_beat<=0 or any(not 0<=i<len(midi.tracks) for i in indices):
         raise ValueError('Select a synchronous MIDI track')
     tempos = {0: 120}
     meters = {0: (4, 4)}
@@ -39,10 +50,21 @@ def midi_part(path,track_index,tuning):
             if not 1 <= msg.numerator <= 32 or msg.denominator not in (1, 2, 4, 8, 16):
                 raise ValueError('Unsupported MIDI meter')
             meters[pos] = (msg.numerator, msg.denominator)
-    song=g.Song(tempo=tempos[0])
-    t=song.tracks[0]
-    t.strings=[g.GuitarString(i,x) for i,x in enumerate(tuning,1)]
-    t.name=midi.tracks[track_index].name or 'MIDI guitar'
+    parts = [events_for(midi, i) for i in indices]
+    end = max(event[1] for part in parts for event in part)
+    container = SimpleNamespace(song=None, score=None)
+    for index, pitches, events in zip(indices, tunings, parts):
+        track = midi.tracks[index]
+        part = build_part(track, pitches, events, end, tempos, meters)
+        if container.song is None:
+            container.song = part
+        else:
+            ti = duplicate(container, part.tracks[0])
+            container.song.tracks[ti].name = part.tracks[0].name
+    return container.song
+
+
+def events_for(midi, track_index):
     active={}
     events=[]
     tick=0
@@ -61,7 +83,16 @@ def midi_part(path,track_index,tuning):
             events.append((start,max(pos,start+1),msg.note,velocity))
     if active or not events or len(events)>20000:
         raise ValueError('Expect 1..20000 complete pitched MIDI notes')
-    end=max(x[1] for x in events)
+    return events
+
+
+def build_part(track, tuning, events, end, tempos, meters):
+    song = g.Song(tempo=tempos[0])
+    t = song.tracks[0]
+    t.strings = [g.GuitarString(i, x) for i,x in enumerate(tuning,1)]
+    t.name = track.name or 'MIDI guitar'
+    t.channel.instrument = next((msg.program for msg in track
+                                 if msg.type == 'program_change' and msg.channel != 9), 25)
     if end>16384:
         raise ValueError('Maximum 1024 measures')
     from fretboard import candidates
@@ -77,9 +108,10 @@ def midi_part(path,track_index,tuning):
     if any(pos not in starts for pos in meters if pos < end):
         raise ValueError('MIDI meter change inside a measure')
     slots=[[] for _ in range(size)]
-    for start,stop,note,velocity in sorted(events):
+    # Equal pitches, velocities and quantized onsets can be independent attacks.
+    for event_id, (start,stop,note,velocity) in enumerate(sorted(events)):
         for j in range(start,stop):
-            slots[j].append((start,note,velocity))
+            slots[j].append((start,note,velocity,event_id))
             if len(slots[j])>len(tuning):
                 raise ValueError('More simultaneous notes than strings')
     last={}
@@ -106,7 +138,7 @@ def midi_part(path,track_index,tuning):
         if not shapes:
             raise ValueError(f'No available fingering at sixteenth {j}')
         last=dict(zip(slot,shapes[0][1]))
-        for (start,note,velocity),(st,fret) in last.items():
+        for (start,note,velocity,_),(st,fret) in last.items():
             b.notes.append(g.Note(b,value=fret,string=st,velocity=velocity,
                 type=g.NoteType.tie if start<j else g.NoteType.normal))
     return song
@@ -119,11 +151,15 @@ def register_formats(mcp,c):
         return convert(file_path,output_path)
 
     @mcp.tool()
-    def import_midi(file_path:str,track_index:int=0,tuning_high_first:list[int]|None=None)->dict:
-        """Load a pitched MIDI track into the legacy session. Quantizes to sixteenths, preserving meter and tempo changes."""
-        pitches=tuning_high_first or [64,59,55,50,45,40]
-        if not 1<=len(pitches)<=7 or any(not 0<=x<=127 for x in pitches):
-            raise ValueError('Invalid tuning')
-        song=midi_part(file_path,track_index,pitches)
-        c.current_song=song
-        return dict(status='success',tempo=song.tempo,measures=len(song.measureHeaders))
+    def import_midi(file_path:str,track_index:int=0,tuning_high_first:list[int]|None=None,
+                    track_indices:list[int]|None=None, tunings_high_first:list[list[int]]|None=None)->dict[str,object]:
+        """Load selected pitched tracks in order, padded to a common timeline. Sixteenth grid, 1..7 strings per track."""
+        ids = [track_index] if track_indices is None else track_indices
+        if tunings_high_first is not None and tuning_high_first is not None:
+            raise ValueError("Choose one shared tuning or per-track tunings")
+        pitches = [64,59,55,50,45,40] if tuning_high_first is None else tuning_high_first
+        tunings = [pitches] * len(ids) if tunings_high_first is None else tunings_high_first
+        song = midi_tracks(file_path, ids, tunings)
+        c.current_song = song
+        return dict(status='success',tempo=song.tempo,measures=len(song.measureHeaders),
+                    tracks=len(song.tracks),track_indices=ids)
