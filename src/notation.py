@@ -106,6 +106,7 @@ def pdf(source, track, path):
         raise ValueError('No notation to print')
     with PdfPages(path) as doc:
         fig = None
+        top = 40
         for height, svg in fragments:
             if height > 1330:
                 raise ValueError('System too tall for A4')
