@@ -49,3 +49,20 @@ Thumbs.db
 .uv.lock
 
 
+
+# Local MCP installation
+/.venv/
+/PyGuitarPro
+/backup-gp-*/
+*.before-*
+
+# User-supplied Guitar Pro projects
+*.gp
+*.gp[345]
+node_modules/
+uv.lock
+
+.coverage
+.coverage.*
+coverage.xml
+.ruff_cache/

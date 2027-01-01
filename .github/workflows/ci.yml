@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main, "feat/**"]
+  push:
+    branches: [develop, main]
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: |
+          python -m pip install . -r requirements-analysis.txt 'mcp==2.4.1' 'ruff==0.11.12' 'coverage>=7.6,<8'
+          npm ci --prefix src/gp_backend --ignore-scripts --no-fund --no-audit
+      - name: Check Python names and redefinitions
+        run: ruff check --select F811,F821,F822,F823 src tests verify.py guitar_pro_stdio.py
+      - name: Lint score and audio modules
+        run: ruff check --select F,E9,B006,B904 src/audio_analysis.py src/media.py src/score_ops.py src/practice.py src/formats.py scripts
+      - name: Run unit and stdio tests
+        run: coverage run --branch --parallel-mode --source=src -m unittest discover -s tests -v
+      - name: Verify GP5, GP8, RSE and MIDI through MCP
+        env:
+          TEST_ALPHATAB: '1'
+          COVERAGE_PROCESS_START: ${{ github.workspace }}/.coveragerc
+        run: |
+          echo 'import coverage; coverage.process_startup()' > "$(python -c 'import site;print(site.getsitepackages()[0])')/guitar_coverage.pth"
+          python verify.py
+      - name: Report branch coverage
+        run: |
+          coverage combine
+          coverage report -m
+          coverage xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify version and build distributions
+        run: |
+          python -c 'import os,tomllib; assert os.environ["GITHUB_REF_NAME"] == "v"+tomllib.load(open("pyproject.toml","rb"))["project"]["version"]'
+          python -m pip install build
+          python -m build
+          git archive --format=zip --prefix=guitar-pro-mcp/ -o dist/checkout.zip HEAD
+          sha256sum dist/* > SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/* SHA256SUMS

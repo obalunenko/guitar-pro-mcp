@@ -1,14 +1,30 @@
-from mcp import types
-from mcp.server.fastmcp import FastMCP, Context
-from typing import Optional, Dict, Any, List
+from media import register_media
+from formats import register_formats
+from practice import register_practice
+from score_ops import register_score_ops
+from harmony import register_harmony
+from interchange import register_xml
+from arrange import register_arrange
+from positions import register_positions
+from rse_engine import register_engine
+from gp8_project import register_project
+from project_io import register_exports
+from gp8 import register_gp8
+from pathlib import Path
+from rse import register_rse
+from editor import Effects, Event, batch, register
+from mcp.server.mcpserver import MCPServer, Context
+from typing import Dict, Any
 
-def setup_mcp_tools(mcp: FastMCP, controller) -> None:
+def setup_mcp_tools(mcp: MCPServer, controller) -> None:
     """Setup MCP tools for Guitar Pro control."""
     
     @mcp.tool("load_guitar_pro")
     def load_guitar_pro(ctx: Context, file_path: str) -> Dict[str, Any]:
         """Load a Guitar Pro file."""
         try:
+            if Path(file_path).suffix not in ('.gp3','.gp4','.gp5'):
+                raise ValueError('Use .gp3/.gp4/.gp5 here. For native .gp use read_gp8_score, create_gp8_score, edit_gp8_notes or write_gp8_bars')
             controller.load_file(file_path)
             return {"status": "success", "message": f"Loaded Guitar Pro file: {file_path}"}
         except Exception as e:
@@ -18,6 +34,8 @@ def setup_mcp_tools(mcp: FastMCP, controller) -> None:
     def save_guitar_pro(ctx: Context, file_path: str) -> Dict[str, Any]:
         """Save the current song to a Guitar Pro file."""
         try:
+            if Path(file_path).suffix not in ('.gp3','.gp4','.gp5'):
+                raise ValueError('Use .gp3/.gp4/.gp5 here. For native .gp use read_gp8_score, create_gp8_score, edit_gp8_notes or write_gp8_bars')
             controller.save_file(file_path)
             return {"status": "success", "message": f"Saved Guitar Pro file: {file_path}"}
         except Exception as e:
@@ -78,17 +96,34 @@ def setup_mcp_tools(mcp: FastMCP, controller) -> None:
         except Exception as e:
             return {"status": "error", "message": f"Error adding measure: {str(e)}"}
 
+    register(mcp, controller)
+    register_rse(mcp)
+    register_engine(mcp)
+    register_gp8(mcp)
+    register_project(mcp)
+    register_exports(mcp)
+    register_positions(mcp,controller)
+    register_arrange(mcp,controller)
+    register_xml(mcp,controller)
+    register_harmony(mcp,controller)
+    register_score_ops(mcp)
+    register_practice(mcp,controller)
+    register_formats(mcp,controller)
+    register_media(mcp,controller)
+
     @mcp.tool("add_gp_note")
-    def add_gp_note(ctx: Context, track_index: int, measure_index: int, string: int, fret: int, 
-                 duration: int = 4, voice_index: int = 0, beat_index: int = 0) -> Dict[str, Any]:
-        """Add a note to a specific track, measure, and string."""
+    def add_gp_note(ctx: Context, track_index: int, measure_index: int, string: int, fret: int,
+                    duration: int = 4, voice_index: int = 0, beat_index: int = 0,
+                    effects: Effects | None = None, dotted: bool = False,
+                    dead: bool = False, replace: bool = False) -> Dict[str, Any]:
+        """Write one note. For chords use distinct strings at the same beat."""
         try:
-            if controller.add_note(track_index, measure_index, string, fret, duration, voice_index, beat_index):
-                return {"status": "success", 
-                        "message": f"Added note: string {string}, fret {fret} to measure {measure_index}"}
-            return {"status": "error", "message": "Failed to add note"}
-        except Exception as e:
-            return {"status": "error", "message": f"Error adding note: {str(e)}"}
+            event = Event(measure_index=measure_index, beat_index=beat_index, string=string,
+                          fret=fret, duration=duration, voice_index=voice_index, effects=effects,
+                          dotted=dotted, kind='dead' if dead else 'normal')
+            return batch(controller,track_index,[event],replace)
+        except Exception as exc:
+            return {"status":"error","message":str(exc)}
 
     @mcp.tool("export_to_midi")
     def export_to_midi(ctx: Context, file_path: str) -> Dict[str, Any]:
@@ -101,8 +136,8 @@ def setup_mcp_tools(mcp: FastMCP, controller) -> None:
             return {"status": "error", "message": f"Error exporting to MIDI: {str(e)}"}
 
     @mcp.tool("set_song_properties")
-    def set_song_properties(ctx: Context, title: str = None, artist: str = None, 
-                           album: str = None, tempo: int = None) -> Dict[str, Any]:
+    def set_song_properties(ctx: Context, title: str | None = None, artist: str | None = None,
+                           album: str | None = None, tempo: int | None = None) -> Dict[str, Any]:
         """Set properties of the current song."""
         try:
             if controller.set_song_properties(title, artist, album, tempo):
@@ -112,9 +147,9 @@ def setup_mcp_tools(mcp: FastMCP, controller) -> None:
             return {"status": "error", "message": f"Error setting song properties: {str(e)}"}
 
     @mcp.tool("set_track_properties")
-    def set_track_properties(ctx: Context, track_index: int, name: str = None,
-                           instrument: int = None, volume: int = None,
-                           pan: int = None) -> Dict[str, Any]:
+    def set_track_properties(ctx: Context, track_index: int, name: str | None = None,
+                           instrument: int | None = None, volume: int | None = None,
+                           pan: int | None = None) -> Dict[str, Any]:
         """Set properties of a track."""
         try:
             if controller.set_track_properties(track_index, name, instrument, volume, pan):
@@ -283,7 +318,7 @@ def setup_mcp_tools(mcp: FastMCP, controller) -> None:
     @mcp.tool("add_repeat_group")
     def add_repeat_group(ctx: Context, start_measure: int, end_measure: int, 
                         repeat_type: str = "normal", repeat_count: int = 2, 
-                        endings: list = None) -> Dict[str, Any]:
+                        endings: list | None = None) -> Dict[str, Any]:
         """Add a repeat group to the song."""
         try:
             if controller.add_repeat_group(start_measure, end_measure, repeat_type, repeat_count, endings):
@@ -303,7 +338,7 @@ def setup_mcp_tools(mcp: FastMCP, controller) -> None:
 
     @mcp.tool("add_section")
     def add_section(ctx: Context, start_measure: int, end_measure: int, name: str,
-                   text: str = None, color: tuple = None) -> Dict[str, Any]:
+                   text: str | None = None, color: tuple | None = None) -> Dict[str, Any]:
         """Add a section to the song."""
         try:
             if controller.add_section(start_measure, end_measure, name, text, color):

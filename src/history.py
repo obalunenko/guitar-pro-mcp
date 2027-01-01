@@ -1,0 +1,111 @@
+"""Persistent history of immutable file edits. Never overwrite a user file."""
+import json
+import os
+import sqlite3
+from contextlib import closing
+from collections import OrderedDict
+from hashlib import sha256
+from pathlib import Path
+from threading import RLock
+from shutil import copyfile
+
+_LOCK=RLock()
+_LINKS=OrderedDict()
+
+
+def database():
+    root = Path(os.getenv("GP_MCP_HOME", "~/.local/share/guitar-pro-mcp")).expanduser()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = root / "history.sqlite3"
+    path.touch(mode=0o600, exist_ok=True)
+    db = sqlite3.connect(path, timeout=3)
+    db.execute("CREATE TABLE IF NOT EXISTS links (target TEXT UNIQUE, payload TEXT NOT NULL)")
+    return db
+
+
+def save_link(target, link):
+    _LINKS[target] = link
+    _LINKS.move_to_end(target)
+    while len(_LINKS) > 256:
+        _LINKS.popitem(last=False)
+    prev, digest, current, forward = link
+    future = []
+    while forward and len(future) < 256:
+        path, expected, forward = forward
+        future.append((str(path), expected.hex()))
+    payload = json.dumps([str(prev) if prev else None, digest.hex() if digest else None,
+                          current.hex(), future])
+    try:
+        with closing(database()) as db, db:
+            db.execute("INSERT OR REPLACE INTO links VALUES (?,?)", (str(target), payload))
+            db.execute("DELETE FROM links WHERE rowid IN (SELECT rowid FROM links ORDER BY rowid DESC LIMIT -1 OFFSET 256)")
+    except (OSError, sqlite3.Error):
+        # Read-only environments retain process-local undo.
+        return False
+    return True
+
+
+def get_link(target):
+    try:
+        with closing(database()) as db:
+            row = db.execute("SELECT payload FROM links WHERE target=?", (str(target),)).fetchone()
+        if row:
+            prev, digest, current, future = json.loads(row[0])
+            forward = None
+            for path, expected in reversed(future):
+                forward = (Path(path), bytes.fromhex(expected), forward)
+            return (Path(prev) if prev else None, bytes.fromhex(digest) if digest else None,
+                    bytes.fromhex(current), forward)
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        pass
+    return _LINKS.get(target)
+
+
+def fingerprint(path):
+    digest=sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1024*1024),b''):
+            digest.update(chunk)
+    return digest.digest()
+
+
+def remember(source,target):
+    source,target=Path(source).resolve(),Path(target).resolve()
+    if source==target:
+        return
+    with _LOCK:
+        return save_link(target,(source,fingerprint(source),fingerprint(target),None))
+
+
+def restore(current,output,action):
+    from project_io import staged
+    src=Path(current).resolve()
+    if not output or Path(output).suffix!=src.suffix:
+        raise ValueError('Choose a new output of the same format')
+    dst=Path(output).resolve()
+    with _LOCK:
+        link = get_link(src)
+        if link is None:
+            raise ValueError('No history. Supply an explicit snapshot with other_path')
+        prev,prev_hash,src_hash,forward=link
+        if fingerprint(src)!=src_hash:
+            raise ValueError('Score changed outside the session')
+        if action=='undo':
+            if prev is None:
+                raise ValueError('No earlier version')
+            chosen,expected=prev,prev_hash
+            earlier=get_link(prev) or (None,None,None,None)
+            if earlier[2]!=prev_hash:
+                earlier=(None,None,None,None)
+            link=(earlier[0],earlier[1],expected,(src,src_hash,forward))
+        else:
+            if not forward:
+                raise ValueError('No later version')
+            chosen,expected,rest=forward
+            link=(src,src_hash,expected,rest)
+        with staged(dst) as tmp:
+            copyfile(chosen,tmp)
+            if fingerprint(tmp)!=expected:
+                raise ValueError('Snapshot changed outside the session')
+        persistent = save_link(dst,link)
+    return dict(status='success',path=str(dst),restored_from=str(chosen),persistent=persistent)

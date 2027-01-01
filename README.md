@@ -1,3 +1,168 @@
+# Guitar Pro MCP
+
+This fork of [wegitor/guitar-pro-mcp](https://github.com/wegitor/guitar-pro-mcp) adds native Guitar Pro 8 score editing and RSE effects alongside the PyGuitarPro tools. The server works with files on disk. It does not control playback or update an open Guitar Pro window.
+
+## Install in Codex with Task
+
+On macOS or Linux, install Task v3, Python 3.10+, Git, tar, uv, Node.js 20+
+with npm, and the Codex CLI. Run these commands from a trusted checkout.
+
+```sh
+task install
+task status
+```
+
+Restart Codex after registration to load the new tools. The installer uses the
+committed HEAD, ignores uncommitted edits, and keeps the working tree intact.
+It builds a fresh Python 3.12 environment with music21, installs alphaTab from
+the npm lockfile, and runs the unit and integration suites before switching the
+`guitar-pro` entry. Other Codex servers are unchanged.
+
+- `task update` fetches the latest develop commit from origin and installs it
+  without checking out or pulling into your working branch.
+- `task rollback` swaps the active and previous registrations without downloading
+  packages. Keep the previous checkout or release directory for rollback.
+- `task test` runs the same checks in your checkout using its existing .venv
+  and src/gp_backend/node_modules. Install requirements-analysis.txt first.
+- `task status` shows the registered command and installed revision.
+
+Releases live under `~/.local/share/guitar-pro-mcp` by default. Override with
+`GP_MCP_HOME` for a separate release directory. To isolate Codex settings too,
+set `CODEX_HOME` to a separate Codex profile. Older releases stay on disk.
+The installer copies the registered GP8 template or falls back to the checkout's
+`src/template.gp`. Set `GP8_TEMPLATE` to override it. Without a template the server
+generates an empty electric guitar score with alphaTab. Custom settings such as tool allowlists
+and additional environment variables stop automatic replacement.
+
+## Run from a checkout
+
+Use Python 3.12 and uv. From the repository root run the following commands.
+
+```sh
+uv sync --python 3.12
+npm ci --prefix src/gp_backend --ignore-scripts --no-fund --no-audit
+uv run python verify.py
+uv run python -m unittest discover -s tests
+uv run python guitar_pro_stdio.py
+```
+
+The last command waits for an MCP client on stdio. To register a separate development instance in Codex, run this from the checkout after setup.
+
+```sh
+codex mcp add guitar-pro-dev -- "$PWD/.venv/bin/python" "$PWD/guitar_pro_stdio.py"
+```
+
+## Native GP8 projects
+
+Use absolute paths and a new output filename for each write. Measures, beats, voices and tracks start at zero. String 1 is the highest string.
+
+| Tool | Scope |
+| --- | --- |
+| `create_gp8_score` | Create one six-string electric guitar track from complete bars using an optional local template |
+| `read_gp8_score` | Inspect notes, rests and effects on a single-staff fretted track |
+| `edit_gp8_notes` | Change frets and strings while keeping existing articulations |
+| `write_gp8_bars` | Replace a whole voice in existing bars, including its previous beat markings |
+| `get_gp8_sounds` | Inspect the RSE chain |
+| `set_gp8_guitar_sound` | Apply the distortion preset or keep other effects and adjust digital delay |
+
+Editing a tied note updates its whole chain across bar lines. Apply one edit per chain. Edits can leave unused XML entries. The archive limit is 128 MiB uncompressed. To customize new scores, set the server environment variable `GP8_TEMPLATE` to an absolute path to your own blank GP8 file with one six-string electric guitar track, one bar and one tempo automation. Alternatively use `src/template.gp` in a checkout. The template is local and excluded from version control. New scores inherit its sound chain, metadata and embedded assets. Use a dedicated clean template. Reading and editing existing scores require no template.
+
+GP8 and RSE writes validate a temporary archive and publish it using a hard link on the same filesystem. Existing files are never replaced. Use a local filesystem supporting hard links. The reader reports detected backing audio and sync points in `audio_features`. Replacing bars in flagged projects requires `allow_lossy=true`. Check synchronization in Guitar Pro afterwards.
+
+## GP8 RSE
+
+Each edit takes an input `file_path` and an unused `output_path`. Use the resulting file as input to the next call. Indexes start at zero. Values are normalized from 0 to 1. Use a track already configured for RSE.
+
+| Tool | Behavior |
+|---|---|
+| `list_gp8_effects` | List 61 GPIF identifiers with observed parameter counts, optionally augmented from a local file. The catalog covers a subset of Guitar Pro. |
+| `get_gp8_effect_chain` | Read slots, bypass state, initial mixer and track sound events. Empty slots read as null. |
+| `set_gp8_effect_chain` | Replace up to six slots in order. Each entry has id, parameters and optional bypass. An empty array clears the chain. |
+| `set_gp8_effect_parameters` | Patch one effect by control name or slot. Example patch for the third parameter is `{"2":0.23}`. Toggle bypass independently. |
+| `set_gp8_amp` | Replace the selected amp or append one. All 12 listed amps have editable starting values. These are project defaults rather than factory presets. See starting_parameters in list_gp8_effects. Use controls to patch the current amp by name. |
+| `set_gp8_mixer` | Change volume and pan on E56 strips and update their start events. Center is 0.5. Playback state is Default, Mute or Solo. Later events are retained. |
+| `save_gp8_preset` | Write a new `preset_path` in gp8-chain-1 JSON format. Stores effect order, values and bypass. Excludes empty slots, soundbanks, automation and mixer. |
+| `load_gp8_preset` | Apply a JSON chain to an existing sound or pass `new_sound_name` to clone it with a distinct label and return its index. |
+| `copy_gp8_sound` | Append a complete sound from a compatible GP8 donor. Specify donor_path, donor_track, donor_sound and a unique name. Requires installed soundbanks. External assets are excluded. |
+| `set_gp8_sound_automation` | Use bar, sound_index and optional fractional position (0 inclusive to 1 exclusive) in each change. Other positions are preserved. Forced sound selection must be disabled. |
+
+Example workflow for a two-bar project with one existing sound. Save a chain to JSON, then use the following arguments to create a second sound and schedule it.
+
+```json
+{"file_path":"/tmp/original.gp","preset_path":"/tmp/lead.json","new_sound_name":"Solo","output_path":"/tmp/parts.gp"}
+```
+
+```json
+{"file_path":"/tmp/parts.gp","changes":[{"bar":0,"sound_index":0},{"bar":1,"sound_index":1}],"output_path":"/tmp/final.gp"}
+```
+
+Full chain replacement discards previous effect-specific XML. Use a parameter patch to preserve unrelated fields. Project-specific effects require matching IDs and parameter counts in the destination or built-in catalog. MIDI export omits RSE.
+
+### Named RSE controls
+
+Use `list_gp8_effects` for the model-specific `controls` map (name to index) and discrete `channels` values. `get_gp8_effect_chain` returns normalized values by name alongside the raw array. Unknown layouts retain indexed access only. Existing positional arrays and JSON presets remain compatible.
+
+Patch the current amp in place using `set_gp8_amp`. Omit `amp_id` and the full array to preserve the model, bypass and all other settings.
+
+```json
+{
+  "file_path": "/tmp/source.gp",
+  "output_path": "/tmp/lead.gp",
+  "controls": {"gain": 0.72, "bass": 0.42, "middle": 0.63, "treble": 0.55, "presence": 0.44}
+}
+```
+
+For example, British Stack has channel, gain, bass, middle, treble, presence, volume and reverb in that order. Recti uses mid and master and has no built-in reverb slot. Amp EQ names accept mid/middle/midrange, bass/low and treble/high where present. Select Modern's crunch channel with `"channel": 0.5`.
+
+Use `set_gp8_effect_parameters` for any individual slot. For Digital Delay the patch `"parameters":{"time":0.25,"feedback":0.3,"mix":0.15}` corresponds to d_time, regen and level. All values are normalized, including time. EQ bands use keys like `hz_1600`. Names are case-insensitive. Address each parameter only once per call.
+
+## Optional GP7 and GP8 MIDI export
+
+`export_gp_to_midi(file_path, output_path)` uses alphaTab in a separate Node 20+ process. It reads a .gp file and writes a new .mid file. It leaves the native GP8 writer and the current legacy session untouched. MIDI omits RSE and backing audio. Install and test from the checkout with a real local GP8 template.
+
+```sh
+npm ci --ignore-scripts --prefix src/gp_backend
+GP8_TEMPLATE=/absolute/path/to/blank.gp TEST_ALPHATAB=1 uv run python verify.py
+```
+
+## GP8 project editing
+
+Use `get_gp8_project` to inspect track IDs, metadata, sections, time signatures and tempo events. Pass zero-based positions to `edit_gp8_project`. Example arguments follow.
+
+```json
+{
+  "file_path": "/tmp/source.gp",
+  "output_path": "/tmp/arrangement.gp",
+  "metadata": {"album": "Demo"},
+  "tracks": [{"index": 0, "add": true, "name": "Solo"}],
+  "append_bars": 2,
+  "bars": [{"index": 1, "tempo": 132, "section": "Solo", "letter": "B", "accidentals": -1}]
+}
+```
+
+New parts inherit an existing single-staff guitar's sound and tuning. They start with empty bars. Use `write_gp8_bars` to fill them. Existing custom print views are preserved without generating additional part layouts. A track edit can also specify `transpose` in semitones or `tuning_high_first` with the original string count. Retuning keeps frets and updates pitches. Capos, trills, harmonics and out-of-range pitches may prevent these edits. Time changes such as `"time":[3,4]` affect a single empty measure. Tempo events are set at the start of the given measure. Use an empty section name to remove a marker.
+
+## GP8 guitar techniques
+
+Both `create_gp8_score` and `write_gp8_bars` take arrays of complete measures. Notes on a beat can use all five harmonic types, palm mute, tapping, legato, dead notes, ghost notes, accents, staccato, let-ring and vibrato (`true`, `Slight` or `Wide`). Specify `trill_fret` on the same string. Slide values are `shift`, `legato`, `into_below`, `into_above`, `out_down`, `out_up`, `pick_down`, `pick_up`.
+
+- `tie` takes `start`, `continue` or `end`. Write both ends together on consecutive beats with the same string and fret, including across bar lines.
+- `bend_curve` on a note and `whammy` on a beat take start, middle and end pitch offsets in semitones. Middle plateau positions `offset1` and `offset2` are percentages (default 50). Use `{"start":2,"middle":2,"end":0}` for pre-bend release or `{"middle":-3,"end":-6}` for a dive. Simple `bend` and `dip` remain available.
+- Beat fields include `pick` or chord `brush` (`Up` or `Down`), `tremolo_picking` (8, 16 or 32), and `grace` (`BeforeBeat` or `OnBeat`). Grace notes precede a principal beat and add no metrical duration.
+- Set `"tuplet":{"num":3,"den":2}` on each of three triplet beats. Metrical lengths use exact fractions. A brush denotes a strummed chord. Write picked arpeggios as individual beats.
+
+## Legacy projects
+
+Use `load_guitar_pro` and `save_guitar_pro` with .gp3, .gp4 or .gp5 files. The session keeps one active score. Use `add_gp_notes` for an atomic batch and `set_gp_tuning` for string pitches. JSON uses the gp-score-1 schema. MIDI export includes tempo changes. Check playback and articulations separately.
+
+## Verification
+
+`verify.py` starts a local MCP subprocess and exercises temporary GP5, GP8, JSON and RSE files. The suite covers a subset of the registered tools. Review exported scores in Guitar Pro before relying on playback.
+
+## Upstream documentation
+
+The following reference is retained for the original server. The setup and format guidance above takes precedence for this fork.
+
 # Guitar Pro MCP Server
 
 A Message Control Protocol (MCP) server for manipulating Guitar Pro files. This server provides a set of tools for opening, modifying, and saving Guitar Pro files through a standardized interface.
@@ -16,9 +181,9 @@ A Message Control Protocol (MCP) server for manipulating Guitar Pro files. This 
 
 ## Requirements
 
-- Python 3.10 or higher
+- Python 3.11 or higher
 - PyGuitarPro library
-- MCP server framework
+- MCP Python SDK 2.x
 - MIDI support (mido library)
 - uv (recommended for package management)
 
@@ -325,3 +490,113 @@ The implementation uses the PyGuitarPro library to parse and manipulate Guitar P
 ## License
 
 This project is licensed under the MIT License.
+
+## Fretted parts and exchange
+
+All track, measure, voice and beat indexes start at zero. String 1 is the highest
+string. Omit `source` for the in-memory legacy session. Pass a native GP8
+`source` and a new `output_path` for file edits. Save legacy edits separately.
+
+- `get_measures` returns offsets within each bar in 960 ticks per quarter.
+  `analyze_track` counts chords and separates single notes at MIDI 48.
+  `find_playability_issues` flags jumps, stretches, collisions and overlapping voices.
+- `suggest_fingering` and `retune_track` preview changes. Pass `apply=true` to commit.
+  Choose lowest_fret, highest_string, lowest_string, stay_in_position or phrase_aware.
+  The search keeps up to 24 shapes per beat. Merge overlapping voices first.
+  The default `mode="preserve_pitch"` keeps pitch. Natural harmonics, legacy taps, trills, slides and grace notes require their original string and tuning. Other supported harmonics follow the fretted pitch.
+  Use `mode="preserve_fingering"` to keep every string and fret, including open
+  strings. Keep the same number of strings. For E standard to Eb standard pass
+  `tuning_high_first=[63,58,54,49,44,39]`. For Drop D pass `[64,59,55,50,45,38]`.
+  The preview reports old and new fretted MIDI pitches. Only the selected track changes.
+- `arrange_track` actions duplicate, rhythm, split and split_parts create new tracks.
+  Split extracts the highest note by default. Split_parts moves single-note beats.
+  Monophonic retains the highest note per selected beat. Select notes with strings,
+  min_midi, beat and voice. Move and merge_voices need aligned rhythms.
+  Copy and repeat replace existing destination bars at `at` with matching meters.
+  Import_track reads a compatible legacy donor. Delete_notes and delete_track
+  take effect immediately in the working session.
+- `export_musicxml` writes selected TAB parts. `import_musicxml` replaces the
+  legacy session with selected score-partwise parts (up to seven strings, two voices,
+  explicit rests, single dots and supported tuplets). Tempo events on beat boundaries are supported. Vibrato and palm mute
+  use other-technical text for round trips through this server. Audio, RSE and
+  complex playing effects can be lost.
+- `create_guitar_part` accepts aligned numeric ASCII rows or compact string:fret
+  tokens separated by spaces, plus for a chord and dash for a rest. Aligned TAB
+  uses equal durations per attack. Bars are regrouped into 4/4. Alternatively use
+  chord symbols and block, arpeggio or pedal patterns. Preview before replacing
+  the session with `apply=true`. Tunings include standard, eb, drop_d, bass and seven.
+  Legacy note effects support slap_pop values slapping and popping.
+- `analyze_harmony` estimates key by duration-weighted pitch class correlation
+  and labels chord sets per meter beat and bar. Estimates use fretted pitches,
+  ignoring bends and other sounding effects. For the optional music21 engine,
+  run `uv run --with-requirements requirements-analysis.txt python guitar_pro_stdio.py`
+  and request `engine="music21"`. The default engine runs offline.
+
+## Score operations and practice
+
+- `edit_gp8_timeline` inserts or deletes bars, imports a fretted part from a
+  second GP8 with matching meters, or combines voices using binary durations and common tuplets.
+  The merge splits sustained notes using ties. Collisions, incompatible effects
+  and unsupported subdivisions fail before publication. Check repeat boundaries,
+  custom layouts, lyrics and automation after structural edits. Donor audio
+  assets and later mix automation are outside the track transfer.
+- `automate_gp8_mix` sets tempo, E56 pan and volume at fractional bar positions.
+  `import_gp8_effects` lists effects from reference GP8 projects and can append
+  selected slots with their original settings.
+- `practice_track` estimates difficulty on a 0–100 heuristic scale at a supplied
+  tempo. The plan assumes alternate picking and one finger per fret. Check chord
+  fingerings and legato manually. Annotate writes the markings, simplify keeps
+  the highest pitch per beat and voice, exercise repeats a range across the score.
+- `set_capo` uses a full capo and relative frets. For GP8, pass `strings=[2,3]` and `fret=2` to write partial capo flags without changing TAB. Clear with `strings=[]` and `fret=0`.
+  Remove partial capo before pitch-dependent edits. Check playback in Guitar Pro.
+  `score_versions` tracks up to 256 output links in `~/.local/share/guitar-pro-mcp/history.sqlite3`
+  or the server process's `GP_MCP_HOME` directory. It stores paths, hashes and redo links.
+  If storage is read-only, history stays in memory. Use separate output names for legacy saves. Compare shows tuning and timed TAB
+  differences. Undo and redo follow the edit history into new files. Keep source files intact. Use other_path for a manual checkpoint if history is unavailable.
+- `convert_to_gp8` uses alphaTab to convert GP6 GPX, GP7 and legacy scores to
+  GP8. Expect playback and layout differences. `import_midi` reads one pitched
+  track with sixteenth-note quantization, bar-aligned meters and tempo changes.
+  For MusicXML use track_indices or part_indices to exchange multiple parts.
+  Basic bends, natural harmonics, tapping, staccato and fingering are supported.
+
+## Local audio and export
+
+`analyze_audio` estimates the pulse, major/minor key, triads, suspended chords, seventh chords and repeated
+four-bar patterns from local WAV/MP3 input. The DSP module in src/audio_analysis.py
+has no MCP or GP dependency. Beat phase may be off by a beat or half/double time.
+Supply bpm, first_beat (seconds) and beats_per_bar to correct the grid. Patterns
+are similarity groups, without verse or chorus labels. Limits are 20 minutes
+and 120 MiB. No recording is uploaded.
+
+`add_gp8_backing` embeds the original file in a new GP8 archive. Pass bpm and
+offset_seconds or one increasing bar_seconds timestamp per played measure.
+Repeated bars require separate timestamps in playback order, including alternate endings. Review alignment in Guitar Pro.
+The complete uncompressed project must fit the existing 128 MiB limit.
+
+`export_preview` accepts a new PDF, WAV or MP3 path. PDF uses alphaTab engraving
+and the bundled Bravura font to print staff and TAB together on A4.
+WAV/MP3 uses the alphaTab SoundFont synthesizer with pitch bends. Set
+`backing_volume` from 0 (default) to 2 for embedded WAV/MP3. The preview
+does not emulate RSE. For native sound, open the score in Guitar Pro 8 and
+choose File → Export → Audio. Check the count-in, metronome and track selection.
+MP3 encoding uses FFmpeg (system binary or imageio-ffmpeg).
+
+### Native acceptance checks
+
+Open a disposable score in GP8. Verify guitar tuning, bar duration, RSE
+and the selected sound on either side of a switch. Save As to a fresh path.
+Inspect both files with `read_gp8_score`, `get_gp8_effect_chain` and
+`node src/gp_backend/convert.mjs FILE inspect`. Compare the title, note
+effects, sync points and embedded audio bytes. GP8 can drop ordinary text
+in fields such as Title and EmbeddedFilePath, so preserve CDATA there.
+A successful alphaTab import alone does not verify native playback.
+
+## Maintenance and releases
+
+CI runs lint, unit tests and MCP integration tests on pull requests and pushes
+to develop/main. The coverage artifact contains branch and line information.
+Weekly Dependabot updates target develop once GitHub reads the configuration
+from the default branch. To release, update the project version, review the
+changes and push a matching vMAJOR.MINOR.PATCH tag on the reviewed commit.
+The tag workflow retests, verifies the version and publishes a GitHub release
+with the wheel, source distribution, checkout ZIP and checksums.
