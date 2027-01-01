@@ -1,5 +1,7 @@
-"""Single guitar part, uncompressed MusicXML. Timing in quarter-note divisions."""
+"""Fretted MusicXML and compressed MXL. Timing in quarter-note divisions."""
 from fractions import Fraction
+from math import lcm
+from zipfile import ZipFile, ZIP_DEFLATED
 from pathlib import Path
 from xml.etree import ElementTree as E
 import guitarpro.models as g
@@ -45,11 +47,14 @@ def notation(p,b):
         r=p.score.table['Rhythm'][one(b.raw,'Rhythm').getAttribute('ref')]
         d=next(k for k,v in VALUES.items() if v==value(r,'NoteValue'))
         dot=children(r,'AugmentationDot')
-        ratio=children(r,'PrimaryTuplet')
-        if children(r,'SecondaryTuplet') or (dot and int(dot[0].getAttribute('count') or 1)>1):
-            raise ValueError('Nested tuplets or double dots are unsupported')
-        tup=tuple(int(ratio[0].getAttribute(k)) for k in ('num','den')) if ratio else (1,1)
-        return d,bool(dot),tup
+        dots = int(dot[0].getAttribute('count') or 1) if dot else 0
+        if not 0 <= dots <= 3:
+            raise ValueError('Use at most three dots')
+        ratio = Fraction(1)
+        for tag in ('PrimaryTuplet','SecondaryTuplet'):
+            for item in children(r,tag):
+                ratio *= Fraction(int(item.getAttribute('num')),int(item.getAttribute('den')))
+        return d,dots,(ratio.numerator,ratio.denominator)
     dur=b.raw.duration
     return dur.value,dur.isDotted,(dur.tuplet.enters,dur.tuplet.times)
 
@@ -88,7 +93,10 @@ def xml_part(p):
     for i in range(p.count):
         m=node(part,'measure',number=str(i+1))
         a=node(m,'attributes')
-        node(a,'divisions',960)
+        scale = lcm(*(Fraction(b.length).denominator for b in grouped[i]))
+        if scale > 10000:
+            raise ValueError('Excessive rhythmic resolution')
+        node(a,'divisions',960*scale)
         num,den=signature(p,i)
         time=node(a,'time')
         node(time,'beats',num)
@@ -107,15 +115,15 @@ def xml_part(p):
             if bar == i:
                 sound = node(m, 'sound', tempo=str(bpm))
                 if tick:
-                    node(sound, 'offset', int(tick))
+                    node(sound, 'offset', int(tick)*scale)
         cursor=0
         for b in reversed(grouped[i]):
             if b.start==0 and cursor:
                 node(node(m,'backup'),'duration',cursor)
                 cursor=0
-            if b.length<=0 or int(b.length)!=b.length:
-                raise ValueError('Grace or fractional ticks require a different resolution')
-            cursor+=int(b.length)
+            if b.length <= 0:
+                raise ValueError('Grace notes require explicit conversion')
+            cursor+=int(b.length*scale)
             d,dot,tup=notation(p,b)
             for j,n in enumerate(b.notes or [None]):
                 x=node(m,'note')
@@ -125,13 +133,13 @@ def xml_part(p):
                     spell(node(x,'pitch'),n.midi)
                 else:
                     node(x,'rest')
-                node(x,'duration',int(b.length))
+                node(x,'duration',int(b.length*scale))
                 kinds=[k for k,on in [('stop',n and n.tied),('start',id(n) in origins)] if on]
                 for k in kinds:
                     node(x,'tie',type=k)
                 node(x,'voice',b.voice+1)
                 node(x,'type',TYPES[d])
-                if dot:
+                for _ in range(dot):
                     node(x,'dot')
                 if tup!=(1,1):
                     tm=node(x,'time-modification')
@@ -171,8 +179,21 @@ def xml_part(p):
                         node(tech,'tap','T')
                     if finger>0:
                         node(tech,'fingering',finger)
-                    if staccato:
-                        node(node(nt,'articulations'),'staccato')
+                    accent = bool(int(value(n.raw,'Accent','0')) & 8) if p.score else e.accentuatedNote
+                    ghost = bool(children(n.raw,'AntiAccent')) if p.score else e.ghostNote
+                    dead = 'Muted' in marks if p.score else n.raw.type == g.NoteType.dead
+                    ringing = bool(children(n.raw,'LetRing')) if p.score else e.letRing
+                    legato = 'HopoOrigin' in marks if p.score else e.hammer
+                    for flag, label in [(ghost,'ghost note'), (dead,'dead note'),
+                                        (ringing,'let ring'), (legato,'legato origin')]:
+                        if flag:
+                            node(tech,'other-technical',label)
+                    if staccato or accent:
+                        articulations = node(nt,'articulations')
+                        if staccato:
+                            node(articulations,'staccato')
+                        if accent:
+                            node(articulations,'accent')
     return root
 
 
@@ -187,18 +208,47 @@ def export_part(p,path,others=()):
         root.find('part-list').append(desc)
         root.append(part)
     with staged(path) as tmp:
-        E.ElementTree(root).write(tmp,encoding='utf-8',xml_declaration=True)
+        data = E.tostring(root,encoding='utf-8',xml_declaration=True)
+        if Path(path).suffix.lower() == '.mxl':
+            container = E.Element('container',version='1.0')
+            node(node(container,'rootfiles'),'rootfile', **{'full-path':'score.musicxml',
+                 'media-type':'application/vnd.recordare.musicxml+xml'})
+            with ZipFile(tmp,'x') as archive:
+                archive.writestr('mimetype','application/vnd.recordare.musicxml')
+                archive.writestr('META-INF/container.xml',E.tostring(container,encoding='utf-8'))
+                archive.writestr('score.musicxml',data,compress_type=ZIP_DEFLATED)
+        else:
+            tmp.write_bytes(data)
+
+
+def parse_xml(stream):
+    data = stream.read(16000001)
+    if len(data)>16000000 or b'<!ENTITY' in data.upper() or b'\0' in data:
+        raise ValueError('Unsupported XML size, encoding or entities')
+    return E.fromstring(data)
+
+
+def xml_root(path):
+    if Path(path).suffix.lower() != '.mxl':
+        with open(path,'rb') as stream:
+            return parse_xml(stream)
+    with ZipFile(path) as archive:
+        if len(set(archive.namelist())) != len(archive.namelist()):
+            raise ValueError('Duplicate MXL entries')
+        with archive.open('META-INF/container.xml') as stream:
+            rootfile = parse_xml(stream).find('.//{*}rootfile')
+        if rootfile is None or not rootfile.get('full-path'):
+            raise ValueError('Missing MXL rootfile')
+        # Never extract archive paths onto the filesystem.
+        with archive.open(rootfile.get('full-path')) as stream:
+            return parse_xml(stream)
 
 
 def read_part(path,index):
-    with open(path,'rb') as stream:
-        data=stream.read(16000001)
-    if len(data)>16000000 or b'<!ENTITY' in data.upper() or b'\0' in data:
-        raise ValueError('Unsupported XML size, encoding or entities')
-    root=E.fromstring(data)
+    root = xml_root(path)
     parts=root.findall('part')
     if root.tag!='score-partwise' or not 0<=index<len(parts):
-        raise ValueError('Choose a part in uncompressed score-partwise XML')
+        raise ValueError('Choose a part in score-partwise XML')
     part=parts[index]
     song=g.Song(title=root.findtext('work/work-title','Imported TAB'))
     t=song.tracks[0]
@@ -297,9 +347,16 @@ def read_part(path,index):
             b.notes.append(g.Note(b,string=st,value=fret,type=g.NoteType.tie if tied else g.NoteType.normal))
             tech=x.find('notations/technical')
             effect=b.notes[-1].effect
+            effect.accentuatedNote = x.find('notations/articulations/accent') is not None
             effect.staccato=x.find('notations/articulations/staccato') is not None
             if tech is not None:
                 marks = {entry.text for entry in tech.findall('other-technical')}
+                effect.ghostNote = 'ghost note' in marks
+                effect.letRing = 'let ring' in marks
+                effect.hammer = ('legato origin' in marks or tech.find("hammer-on[@type='start']") is not None
+                                 or tech.find("pull-off[@type='start']") is not None)
+                if 'dead note' in marks and not tied:
+                    b.notes[-1].type = g.NoteType.dead
                 effect.vibrato = 'vibrato' in marks
                 effect.palmMute = 'palm mute' in marks
                 if tech.find('harmonic/natural') is not None:
@@ -328,14 +385,14 @@ def read_part(path,index):
 def register_xml(mcp,c):
     @mcp.tool('export_musicxml')
     def export_musicxml(output_path:str,track_index:int=0,source:str|None=None,track_indices:list[int]|None=None)->dict[str,object]:
-        """Export selected fretted tracks including TAB, capo and common articulations."""
+        """Export selected fretted tracks with TAB, capo and articulations. Use .mxl for compressed MusicXML."""
         ids=track_indices or [track_index]
         export_part(Part(c,ids[0],source),output_path,(Part(c,i,source) for i in ids[1:]))
         return dict(status='success',path=output_path)
 
     @mcp.tool('import_musicxml')
     def import_musicxml(file_path:str,part_index:int=0,part_indices:list[int]|None=None)->dict[str,object]:
-        """Replace legacy session with selected uncompressed MusicXML parts. Save separately as GP5."""
+        """Replace legacy session with selected MusicXML or compressed .mxl parts. Save separately as GP5."""
         from types import SimpleNamespace
         from arrange import duplicate
         ids=part_indices or [part_index]
