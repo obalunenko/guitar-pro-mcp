@@ -73,6 +73,41 @@ def practice(p,start,count,max_span,tempo,simplify,mark):
                 shifts_in_frets=moves,span=stretches,issues=warnings,plan=plan)
 
 
+def version_data(path, index):
+    from hashlib import sha256
+    from zipfile import ZipFile
+    from gp8_project import project_info
+    from utils.json_export import encode
+    if Path(path).suffix.lower() != '.gp':
+        song = gp.parse(str(path))
+        if not 0 <= index < len(song.tracks):
+            raise ValueError('Unknown track')
+        track = song.tracks[index]
+        return dict(metadata=[song.title,song.artist,song.album,song.tempo],
+                    tracks=[t.name for t in song.tracks], tuning=[[s.value for s in track.strings],track.offset],
+                    sound=[encode(track.channel),encode(track.rse)],
+                    bars=[encode(h) for h in song.measureHeaders],
+                    beats=[encode(m) for m in track.measures])
+    score = Score(path)
+    if not 0 <= index < len(score.ts):
+        raise ValueError('Unknown track')
+    track = score.ts[index]
+    info = project_info(score)
+    data = score.describe(index,0,len(score.bars))
+    def xml(parent, *tags):
+        return [n.toxml() for tag in tags for n in children(parent,tag)]
+    with ZipFile(path) as archive:
+        assets = [(name,sha256(archive.read(name)).hexdigest()) for name in sorted(archive.namelist())
+                  if name.startswith('Content/Assets/')]
+    return dict(metadata=[info['metadata']],tracks=info['tracks'],bars=info['bars'],
+                tempos=info['tempos'],beats=data['beats'],
+                tuning=[data['tuning'],data['partial_capo'],xml(track,'Staves')],
+                sound=xml(track,'RSE','Sounds','AudioEngineState','Automations','PlaybackState'),
+                backing=xml(score.root,'BackingTrack','Assets') + assets +
+                [a.toxml() for a in one(score.root,'MasterTrack').getElementsByTagName('Automation')
+                 if value(a,'Type')=='SyncPoint'])
+
+
 def register_practice(mcp,c):
     @mcp.tool()
     def practice_track(track_index:int=0,source:str|None=None,start:int=0,count:int|None=None,
@@ -161,18 +196,17 @@ def register_practice(mcp,c):
     @mcp.tool()
     def score_versions(action:Literal['compare','undo','redo','checkpoint'],file_path:str,
                        other_path:str|None=None,output_path:str|None=None,track_index:int=0)->dict:
-        """Compare TAB, checkpoint or undo/redo into new files. Omit other_path to follow native edits across restarts while source files remain available."""
+        """Compare project metadata, sounds, timing and the selected track. Undo/redo into new files using local snapshots when originals are missing."""
         if action=='compare':
-            def dump(path):
-                if not path:
-                    raise ValueError('Supply both versions')
-                if Path(path).suffix.lower()=='.gp':
-                    p=Part(c,track_index,path)
-                else:
-                    from types import SimpleNamespace
-                    p=Part(SimpleNamespace(current_song=gp.parse(path)),track_index)
-                return [json.dumps([p.open,p.capo])]+[json.dumps(b.data(),sort_keys=True) for b in p.frames]
-            return dict(status='success',diff=list(unified_diff(dump(file_path),dump(other_path),lineterm='')))
+            if not other_path:
+                raise ValueError('Supply both versions')
+            left, right = version_data(file_path,track_index), version_data(other_path,track_index)
+            changes = [k for k in sorted(left.keys() | right.keys()) if left.get(k) != right.get(k)]
+            def lines(data):
+                return [f'{k}: {json.dumps(item,sort_keys=True,ensure_ascii=False)}'
+                        for k in changes for item in data.get(k,[])]
+            return dict(status='success',changed=changes,
+                        diff=list(unified_diff(lines(left),lines(right),lineterm='')))
         from history import remember, restore
         if action in ('undo','redo') and not other_path:
             return restore(file_path,output_path,action)
