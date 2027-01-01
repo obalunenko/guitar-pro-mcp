@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 import unittest
+import wave
 
 import numpy as np
 
@@ -17,6 +18,16 @@ class AudioTest(unittest.TestCase):
         self.assertAlmostEqual(result['bpm'],120,delta=1)
         self.assertEqual(result['chords'][0]['chord'],'C')
         self.assertEqual(len(result['bar_seconds']),4)
+
+    def test_first_beat_preserves_leading_silence(self):
+        t = np.arange(RATE * 12) / RATE
+        for delay in (0, .17, .49, .80):
+            with self.subTest(delay=delay):
+                x = t - delay
+                signal = np.where(x >= 0, np.sin(2*np.pi*440*x)*np.exp(-12*(x % .5)), 0)
+                result = analyze(signal, key_estimate)
+                self.assertAlmostEqual(result['first_beat'], delay, delta=.012)
+                self.assertAlmostEqual(result['bar_seconds'][1], delay + 2, delta=.015)
 
     def test_silence(self):
         with self.assertRaises(ValueError):
@@ -42,3 +53,12 @@ class AudioTest(unittest.TestCase):
                     patch('imageio_ffmpeg.get_ffmpeg_exe', return_value=binary):
                 result = analyze(decode(path), key_estimate)
             self.assertAlmostEqual(result['bpm'], 120, delta=1)
+            wav = path.with_suffix('.wav')
+            with wave.open(str(wav), 'wb') as out:
+                out.setparams((1, 2, RATE, 0, 'NONE', 'not compressed'))
+                out.writeframes((signal * 15000).astype('<i2').tobytes())
+            reference = analyze(decode(wav), key_estimate)
+            self.assertEqual(len(reference['bar_seconds']), 4)
+            self.assertEqual(reference['first_beat'], 0)
+            self.assertEqual(result['first_beat'], 0)
+            np.testing.assert_allclose(result['bar_seconds'], reference['bar_seconds'], atol=.01)

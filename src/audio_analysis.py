@@ -62,7 +62,16 @@ def beat_grid(x):
         if ac[peak]>.15*ac[0]:
             peaks.append(peak/n)
     period=float(np.median(peaks)) if peaks else lag
-    phase=np.bincount(np.rint(np.arange(len(onset))%period).astype(int),weights=onset).argmax()
+    # Phase wraps at the beat boundary. Pool adjacent bins across zero,
+    # then anchor the grid to an actual attack, including after a quiet intro.
+    bins = round(period)
+    positions = np.rint(np.arange(len(onset)) * bins / period).astype(int) % bins
+    weights = np.bincount(positions, weights=onset, minlength=bins)
+    center = (np.roll(weights, 1) + 2 * weights + np.roll(weights, -1)).argmax()
+    distance = np.abs(positions - center)
+    aligned = np.minimum(distance, bins - distance) <= 2
+    attacks = np.where(aligned, onset, 0)
+    phase = int(np.argmax(attacks >= .2 * attacks.max()))
     return 60*RATE/hop/period,float(phase)*hop/RATE,float(ac[lag]/max(ac[0],1e-12))
 
 
@@ -86,6 +95,9 @@ def analyze(x,key_estimator,bpm=None,first_beat=None,beats_per_bar=4):
         raise ValueError('Invalid beat grid')
     length=60/tempo
     times=np.arange(start,len(x)/RATE,length)
+    # Tempo estimation can leave a sub-frame tail at an exact bar boundary.
+    if len(times) > 1 and len(x) - round(times[-1] * RATE) < 1024:
+        times = times[:-1]
     features=[]
     for t in times:
         segment=x[round(t*RATE):round((t+length)*RATE)]
